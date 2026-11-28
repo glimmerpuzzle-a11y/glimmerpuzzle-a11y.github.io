@@ -1,0 +1,562 @@
+'use strict';
+/* Glimmer: UI layer. Engine lives in puzzle.js (window.Glimmer). */
+const G = window.Glimmer;
+const $main = document.getElementById('view');
+const $title = document.getElementById('title');
+const $back = document.getElementById('backBtn');
+const $help = document.getElementById('helpBtn');
+const $toast = document.getElementById('toast');
+let $view = $main; // the node the current screen renders into (set by the navigator)
+
+// ---------------- persistence (per device, always guarded) ----------------
+const KEY = 'glimmer-v1';
+const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false });
+function load() {
+  const base = fresh();
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY));
+    if (!raw || typeof raw !== 'object') return base;
+    const out = Object.assign(base, raw);
+    // Reject wrong shapes instead of crashing on them.
+    for (const k of ['settings', 'daily', 'best', 'archive']) if (!out[k] || typeof out[k] !== 'object') out[k] = fresh()[k];
+    out.settings = Object.assign(fresh().settings, out.settings);
+    if (typeof out.solved !== 'number') out.solved = 0;
+    return out;
+  } catch { return base; }
+}
+let store = load();
+function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* storage blocked: play on */ } }
+
+// ---------------- small helpers ----------------
+const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+const btn = (label, onClick, cls = '') => { const b = el(`<button class="btn ${cls}">${label}</button>`); b.addEventListener('click', onClick); return b; };
+const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const todayKey = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function toast(msg, ms = 1800) { $toast.textContent = msg; $toast.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { $toast.hidden = true; }, ms); }
+const LEVELS = ['Easy', 'Medium', 'Hard'];
+
+// ---------------- ads (abstraction) ----------------
+// The web build has no ads: every call succeeds at once. The Android wrapper replaces
+// window.GlimmerAds with a real AdMob bridge (rewarded = extra hints, interstitial =
+// only at natural breaks between puzzles). Gameplay never depends on it.
+const Ads = window.GlimmerAds || { available: false, rewarded: async () => true, interstitial: async () => {} };
+const FREE_HINTS = 1;
+
+// ---------------- sound + haptics (WebAudio, no files) ----------------
+let actx = null;
+function tone(freq, when = 0, dur = 0.35, vol = 0.08, type = 'sine') {
+  if (!store.settings.sound) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = actx.currentTime + when;
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur + 0.05);
+  } catch { /* audio unavailable */ }
+}
+const PENTA = [392, 440, 523.25, 587.33, 659.25, 783.99, 880, 1046.5]; // G major pentatonic
+const buzz = (ms) => { if (store.settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch { /* ignore */ } };
+function winSound() { [0, 2, 4, 5, 7].forEach((k, i) => tone(PENTA[k], i * 0.09, 0.6, 0.07, 'triangle')); }
+
+// ---------------- art (inline SVG) ----------------
+// The lantern gradient lives once in index.html (#lg): a gradient defined inside a hidden
+// screen would stop rendering for every lantern that points at it.
+const LANTERN = `<svg class="lantern" viewBox="0 0 64 64" aria-hidden="true">
+  <rect x="26" y="6" width="12" height="5" rx="2" fill="#7a4a1c"/>
+  <path d="M32 11 C14 15 12 46 32 52 C52 46 50 15 32 11Z" fill="url(#lg)"/>
+  <path d="M32 11 C24 18 24 45 32 52 M32 11 C40 18 40 45 32 52" stroke="#c76b17" stroke-width="1.6" fill="none" opacity=".55"/>
+  <rect x="26" y="51" width="12" height="5" rx="2" fill="#7a4a1c"/>
+  <path d="M32 56 v5" stroke="#c76b17" stroke-width="2" stroke-linecap="round"/>
+</svg>`;
+const FLAME = '<svg class="flame" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-3 2-4 2-7 2 1 3 3 3 5 1-2 1-5 0-9z" fill="#ff9f2e"/><path d="M12 12c.6 2 2.5 2.8 2.5 5a2.5 2.5 0 0 1-5 0c0-1.6 1.2-2.4 2.5-5z" fill="#ffd36b"/></svg>';
+
+// ---------------- navigation ----------------
+// Every screen owns a DOM node. List screens re-render when shown again; a game board
+// is rendered once and kept alive (with its timer) while other screens sit on top.
+// The browser history mirrors the stack, so Android's Back button walks back too.
+let stack = [];
+let current = null; // entry being rendered (screens attach cleanup/persist to it)
+function makeEntry(render, title, opts = {}) {
+  const node = el('<div class="screen"></div>');
+  $main.append(node);
+  return { render, title, node, keep: !!opts.keep, rendered: false, cleanup: null, persist: null };
+}
+function go(render, title, opts = {}) {
+  if (opts.replace && stack.length > 1) { dispose(stack.pop()); history.replaceState({ d: stack.length }, ''); }
+  else history.pushState({ d: stack.length }, '');
+  stack.push(makeEntry(render, title, opts));
+  show();
+}
+function dispose(entry) { if (entry.cleanup) entry.cleanup(); entry.node.remove(); }
+function popTo(depth) { while (stack.length - 1 > depth) dispose(stack.pop()); show(); }
+function back() { if (stack.length > 1) history.back(); }
+function home() { if (stack.length > 1) history.go(-(stack.length - 1)); }
+window.addEventListener('popstate', (e) => {
+  const d = e.state && typeof e.state.d === 'number' ? e.state.d : 0;
+  if (d < stack.length - 1) popTo(d);
+});
+function show() {
+  const cur = stack[stack.length - 1];
+  stack.forEach((e) => { e.node.hidden = e !== cur; });
+  $title.textContent = cur.title; $back.hidden = stack.length <= 1;
+  if (!cur.keep || !cur.rendered) {
+    cur.node.innerHTML = ''; $view = cur.node; current = cur;
+    cur.render(); cur.rendered = true;
+  }
+  $view = cur.node; current = cur;
+  window.scrollTo(0, 0);
+}
+$back.addEventListener('click', back);
+$help.addEventListener('click', () => { if (stack[stack.length - 1].render !== rulesScreen) go(rulesScreen, 'How to play'); });
+
+// ---------------- screens ----------------
+let rulesOffered = false;
+function homeScreen() {
+  const num = G.dailyNumber();
+  const done = store.daily[num];
+  const streak = currentStreak();
+  $view.append(el(`<div class="hero">
+    <div class="hero-lantern">${LANTERN}</div>
+    <div class="muted">Light one lantern in every row and column.</div>
+  </div>`));
+  $view.append(el(`<div class="card daily">
+    <div class="daily-head"><div><div class="eyebrow">Daily puzzle</div><h2>Glimmer #${num}</h2></div>
+    <div class="streak" title="Daily streak">${FLAME}${streak}</div></div>
+    <div class="muted">${done ? `Solved in ${fmt(done.time)}${done.hints ? `, ${done.hints} hint${done.hints > 1 ? 's' : ''}` : ', no hints'}. New puzzle at midnight.` : 'A new puzzle every day. Same one for everyone.'}</div>
+  </div>`));
+  $view.append(btn(done ? 'Share today\'s result' : 'Play today\'s puzzle', () => (done ? share(done) : startDaily()), 'primary'));
+  const jl = Math.min((store.journey || 0) + 1, JOURNEY_LEN);
+  $view.append(btn(`<b>Journey</b><div class="muted">${store.journey >= JOURNEY_LEN ? 'All 100 lanterns lit' : `Level ${jl} of ${JOURNEY_LEN}`}</div>`, () => go(journeyScreen, 'Journey')));
+  const row0 = el('<div class="row"></div>');
+  row0.append(btn('Practice', () => go(practiceScreen, 'Practice')));
+  row0.append(btn('Past dailies', () => go(archiveScreen, 'Past dailies')));
+  $view.append(row0);
+  const row = el('<div class="row"></div>');
+  row.append(btn('Stats', () => go(statsScreen, 'Stats')));
+  row.append(btn('Settings', () => go(settingsScreen, 'Settings')));
+  $view.append(row);
+  // First launch: offer the rules once per session, only if the player is still on home.
+  if (!store.tutorialDone && !rulesOffered) {
+    rulesOffered = true;
+    setTimeout(() => { if (stack.length === 1) go(rulesScreen, 'How to play'); }, 350);
+  }
+}
+
+// ---------------- Journey: 100 fixed levels with a gentle difficulty ramp ----------------
+const JOURNEY_LEN = 100;
+function journeyScreen() {
+  const done = store.journey || 0;
+  $view.append(el(`<div class="card"><div class="eyebrow">Journey</div><h2>${done} / ${JOURNEY_LEN} lit</h2>
+    <div class="muted">Puzzles grow from 5×5 to 8×8 and from easy to hard. Light them in order.</div></div>`));
+  const grid = el('<div class="journey"></div>');
+  for (let k = 1; k <= JOURNEY_LEN; k++) {
+    const state = k <= done ? 'lit' : k === done + 1 ? 'next' : 'locked';
+    const t = el(`<button class="jl ${state}" aria-label="Level ${k}${state === 'lit' ? ', solved' : state === 'locked' ? ', locked' : ''}">${state === 'lit' ? LANTERN : `<span>${k}</span>`}</button>`);
+    if (state !== 'locked') t.onclick = () => startJourney(k);
+    else t.disabled = true;
+    grid.append(t);
+  }
+  $view.append(grid);
+  setTimeout(() => { const nx = grid.querySelector('.next'); if (nx && grid.isConnected) nx.scrollIntoView({ block: 'center' }); }, 50);
+}
+function startJourney(k, replace = false) {
+  const L = G.journeyLevel(k);
+  playScreenWhenReady(() => G.generate(L.n, L.seed, L.d), { mode: 'journey', level: k }, `Level ${k}`, replace);
+}
+
+// ---------------- Past dailies (last 30 days) ----------------
+function archiveScreen() {
+  const today = G.dailyNumber();
+  if (today <= 1) { $view.append(el('<div class="card muted">Past dailies appear here from tomorrow on.</div>')); return; }
+  $view.append(el('<div class="card muted">Missed a day? Play it here. Past dailies do not change your streak.</div>'));
+  for (let num = today - 1; num >= Math.max(1, today - 30); num--) {
+    const res = store.daily[num] || store.archive[num];
+    $view.append(btn(`<span class="kv"><span>Glimmer #${num}</span><b>${res ? fmt(res.time) : 'Play'}</b></span>`, async () => {
+      if (!res && Ads.available && !(await Ads.rewarded())) { toast('No video right now. Try again in a moment.'); return; }
+      playScreenWhenReady(() => G.daily(num), { mode: 'archive', num }, `Daily #${num}`);
+    }));
+  }
+}
+
+function practiceScreen() {
+  const s = store.practice || (store.practice = { n: 6, d: 0 });
+  const card = el('<div class="card"></div>');
+  card.append(el('<div class="eyebrow">Size</div>'));
+  const sizes = el('<div class="seg"></div>');
+  [5, 6, 7, 8].forEach((n) => { const b = el(`<button class="${s.n === n ? 'on' : ''}" aria-pressed="${s.n === n}">${n}×${n}</button>`); b.onclick = () => { s.n = n; save(); show(); }; sizes.append(b); });
+  card.append(sizes);
+  card.append(el('<div class="eyebrow">Difficulty</div>'));
+  const lv = el('<div class="seg"></div>');
+  LEVELS.forEach((name, d) => { const b = el(`<button class="${s.d === d ? 'on' : ''}" aria-pressed="${s.d === d}">${name}</button>`); b.onclick = () => { s.d = d; save(); show(); }; lv.append(b); });
+  card.append(lv);
+  const best = store.best[`${s.n}-${s.d}`];
+  card.append(el(`<div class="muted">${best ? `Best time without hints: ${fmt(best)}.` : 'No best time yet.'} ${['Easy needs only the basic rules.', 'Medium needs one clever trick.', 'Hard needs a short "what if" chain.'][s.d]}</div>`));
+  $view.append(card);
+  $view.append(btn('New puzzle', () => startPractice(false), 'primary'));
+}
+function startPractice(replace) {
+  const s = store.practice;
+  const seed = (Math.random() * 2 ** 31) >>> 0;
+  playScreenWhenReady(() => G.generate(s.n, seed, s.d), { mode: 'practice' }, `${s.n}×${s.n} ${LEVELS[s.d]}`, replace);
+}
+
+function rulesScreen() {
+  $view.append(el(`<div class="card rules">
+    <h2>Three rules</h2>
+    <ol>
+      <li><b>One lantern in every row and every column.</b></li>
+      <li><b>Numbers count the lanterns touching them</b>, diagonals included.</li>
+      <li>A numbered cell never holds a lantern.</li>
+    </ol>
+    <div class="muted">Tap a cell for a lantern, tap again to mark it dark, a third time to clear it. Press and hold to mark a cell dark straight away. Every puzzle can be solved by logic alone: you never need to guess.</div>
+  </div>`));
+  $view.append(btn('Try a guided puzzle', startTutorial, 'primary'));
+  if (!store.tutorialDone) $view.append(btn('Skip, I will figure it out', () => { store.tutorialDone = true; save(); home(); }));
+}
+function startTutorial() { const p = G.generate(5, 1, 0); playScreenWhenReady(() => p, { mode: 'tutorial' }, 'Guided puzzle'); }
+
+function statsScreen() {
+  const days = Object.keys(store.daily).length;
+  const times = Object.values(store.daily).map((x) => x.time);
+  const avg = times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : 0;
+  $view.append(el(`<div class="card"><div class="stats">
+    <div><b>${days}</b><span class="muted">dailies</span></div>
+    <div><b>${currentStreak()}</b><span class="muted">streak</span></div>
+    <div><b>${Math.max(store.maxStreak || 0, currentStreak())}</b><span class="muted">best streak</span></div>
+    <div><b>${store.solved}</b><span class="muted">solved</span></div>
+    <div><b>${avg ? fmt(avg) : '-'}</b><span class="muted">avg daily</span></div>
+    <div><b>${Object.values(store.daily).filter((x) => !x.hints).length}</b><span class="muted">no-hint days</span></div>
+  </div></div>`));
+  const bests = Object.entries(store.best).sort();
+  if (bests.length) {
+    const c = el('<div class="card"><h2>Best practice times</h2></div>');
+    for (const [k, t] of bests) { const [n, d] = k.split('-'); c.append(el(`<div class="kv"><span>${n}×${n} ${LEVELS[d]}</span><b>${fmt(t)}</b></div>`)); }
+    $view.append(c);
+  }
+}
+
+function settingsScreen() {
+  const c = el('<div class="card"></div>');
+  const opt = (key, label, hint) => {
+    const row = el(`<label class="toggle"><span><b>${label}</b><br><span class="muted">${hint}</span></span><input type="checkbox" ${store.settings[key] ? 'checked' : ''}></label>`);
+    row.querySelector('input').onchange = (e) => { store.settings[key] = e.target.checked; save(); };
+    c.append(row);
+  };
+  opt('sound', 'Sound', 'Soft chimes when you place lanterns.');
+  opt('haptics', 'Vibration', 'A tiny tap on supported phones.');
+  opt('autoDots', 'Helper dots', 'Show faint dots where a finished row or column rules cells out.');
+  $view.append(c);
+  $view.append(btn('Replay the guided puzzle', startTutorial));
+  $view.append(el('<p class="muted center">Glimmer: an original puzzle. Progress is stored only on this device. <a href="privacy.html" class="link">Privacy policy</a></p>'));
+}
+
+function currentStreak() {
+  let n = G.dailyNumber(); let s = 0;
+  if (!store.daily[n]) n--; // today not played yet: the streak is still alive from yesterday
+  while (store.daily[n]) { s++; n--; }
+  return s;
+}
+
+function startDaily() {
+  const num = G.dailyNumber();
+  playScreenWhenReady(() => G.daily(num), { mode: 'daily', num }, `Daily #${num}`);
+}
+
+// Generation can take a few hundred ms on big hard boards: show a short "lighting" screen,
+// then swap it for the board, but only if the player is still waiting on that screen.
+let starting = false;
+function playScreenWhenReady(make, meta, title, replace = false) {
+  if (starting) return; // ignore a double tap while a board is being built
+  starting = true;
+  go(() => { $view.append(el('<div class="loading">Lighting the lanterns…</div>')); }, title, { replace });
+  const loading = stack[stack.length - 1];
+  setTimeout(() => {
+    starting = false;
+    if (stack[stack.length - 1] !== loading) return; // player left: drop it
+    const p = make();
+    if (stack[stack.length - 1] !== loading) return;
+    go(() => playScreen(p, meta), title, { keep: true, replace: true });
+  }, 30);
+}
+
+// ---------------- the game board ----------------
+function playScreen(p, meta) {
+  const root = $view; const entry = current;
+  const { n, clues } = p;
+  const sig = clues.join(',');
+  // cell marks: 0 empty, 1 lantern, 2 dark mark
+  const ip = store.inProgress;
+  const saved = meta.mode === 'daily' && ip && ip.num === meta.num && ip.sig === sig ? ip : null;
+  const marks = saved ? saved.marks.slice() : new Array(n * n).fill(0);
+  let seconds = saved ? saved.seconds : 0; let hints = saved ? saved.hints : 0;
+  const undo = [];
+  let solved = false; let tutorialStep = null; let version = 0; let lastHintAt = -1;
+  const tut = meta.mode === 'tutorial';
+
+  const hudLabel = meta.mode === 'daily' || meta.mode === 'archive' ? 'Daily' : tut ? 'Guided' : meta.mode === 'journey' ? `Level ${meta.level} · ${LEVELS[p.difficulty]}` : LEVELS[p.difficulty];
+  const hud = el(`<div class="hud"><span>${hudLabel} · ${n}×${n}</span><span class="clock">${tut ? '' : fmt(seconds)}</span></div>`);
+  const clock = hud.querySelector('.clock');
+  const board = el(`<div class="board n${n}" role="grid" aria-label="Puzzle board" style="grid-template-columns:repeat(${n},1fr);grid-template-rows:repeat(${n},1fr)"></div>`);
+  const msg = el('<div class="coach" hidden aria-live="polite"></div>');
+  const cells = [];
+  for (let i = 0; i < n * n; i++) {
+    const r = Math.floor(i / n), c = i % n;
+    const cell = el(`<div class="cell${clues[i] >= 0 ? ' num' : ''}" role="gridcell"></div>`);
+    if (clues[i] >= 0) {
+      cell.innerHTML = `<span>${clues[i]}</span>`;
+      cell.setAttribute('aria-label', `Row ${r + 1}, column ${c + 1}: number ${clues[i]}`);
+    } else {
+      cell.tabIndex = 0;
+      bindPress(cell, () => tap(i), () => tap(i, true));
+      cell.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tap(i); }
+        const mv = { ArrowUp: -n, ArrowDown: n, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (mv) { e.preventDefault(); const j = i + mv; if (j >= 0 && j < n * n && cells[j].tabIndex === 0) cells[j].focus(); }
+      });
+    }
+    board.append(cell); cells.push(cell);
+  }
+  const tools = el('<div class="tools"></div>');
+  const bUndo = btn('Undo', () => { if (undo.length && !solved) { const [i, v] = undo.pop(); marks[i] = v; version++; render(); persist(); } });
+  const bHint = btn('Hint', () => hint());
+  const bReset = btn('Restart', () => { if (!solved && confirm('Clear the board?')) { marks.fill(0); undo.length = 0; version++; render(); persist(); } });
+  if (tut) tools.append(bHint); else tools.append(bUndo, bHint, bReset);
+  root.append(hud, board, msg, tools);
+
+  const timer = setInterval(() => {
+    if (solved || document.hidden || tut || root.hidden) return;
+    seconds++; clock.textContent = fmt(seconds);
+    if (seconds % 5 === 0) persist();
+  }, 1000);
+  entry.cleanup = () => { clearInterval(timer); persist(); };
+  entry.persist = persist;
+
+  function persist() {
+    if (meta.mode !== 'daily' || solved) return;
+    store.inProgress = { num: meta.num, sig, marks: marks.slice(), seconds, hints }; save();
+  }
+
+  // Tap = cycle, press-and-hold = mark dark directly.
+  function bindPress(cell, onTap, onHold) {
+    let t = null, held = false;
+    cell.addEventListener('pointerdown', () => { held = false; t = setTimeout(() => { held = true; onHold(); }, 450); });
+    const cancel = () => { clearTimeout(t); t = null; };
+    cell.addEventListener('pointerup', cancel); cell.addEventListener('pointerleave', cancel); cell.addEventListener('pointercancel', cancel);
+    cell.addEventListener('click', (e) => { if (held) { e.preventDefault(); return; } onTap(); });
+    cell.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  function tap(i, hold = false) {
+    if (solved) return;
+    if (tutorialStep && !tutorialStep.cells.includes(i)) { buzz(30); flash(tutorialStep.cells); return; }
+    if (!tutorialStep) cells[i].classList.remove('target');
+    // Guided puzzle: one tap marks all the dark cells of the current step at once.
+    if (tutorialStep && tutorialStep.set === G.EMPTY) {
+      tutorialStep.cells.slice().forEach((j) => { marks[j] = 2; });
+      version++; tone(196, 0, 0.12, 0.03); buzz(4); render();
+      tutorialStep.cells = []; tutorialAdvance();
+      return;
+    }
+    const before = marks[i];
+    marks[i] = tutorialStep ? 1 : hold ? (marks[i] === 2 ? 0 : 2) : (marks[i] + 1) % 3;
+    if (marks[i] === before) return;
+    undo.push([i, before]); version++;
+    if (marks[i] === 1) { tone(PENTA[i % n] * (1 + Math.floor(i / n) / n / 2), 0, 0.45, 0.07, 'triangle'); buzz(8); }
+    else if (marks[i] === 2) { tone(196, 0, 0.12, 0.03); buzz(hold ? 15 : 4); }
+    render(); persist();
+    if (tutorialStep) { tutorialStep.cells = tutorialStep.cells.filter((j) => j !== i); if (!tutorialStep.cells.length) tutorialAdvance(); }
+  }
+
+  function render() {
+    const lan = []; for (let i = 0; i < n * n; i++) if (marks[i] === 1) lan.push({ r: Math.floor(i / n), c: i % n });
+    const res = G.check(n, clues, lan);
+    const rowHas = new Array(n).fill(false), colHas = new Array(n).fill(false);
+    lan.forEach(({ r, c }) => { rowHas[r] = true; colHas[c] = true; });
+    const warm = new Set();
+    const around = (r, c, f) => { for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if ((dr || dc) && rr >= 0 && rr < n && cc >= 0 && cc < n) f(rr * n + cc); } };
+    lan.forEach(({ r, c }) => around(r, c, (j) => warm.add(j)));
+    for (let i = 0; i < n * n; i++) {
+      const c = cells[i], r = Math.floor(i / n), col = i % n;
+      c.classList.toggle('err', res.errors.has(i));
+      c.classList.toggle('warm', warm.has(i));
+      if (clues[i] >= 0) {
+        let k = 0, open = 0;
+        around(r, col, (j) => { if (marks[j] === 1) k++; if (clues[j] < 0 && marks[j] === 0) open++; });
+        // A number glows once it is met. A 0 only glows when the player has darkened its neighbours.
+        c.classList.toggle('done', !res.errors.has(i) && k === clues[i] && (clues[i] > 0 || open === 0));
+        continue;
+      }
+      c.classList.toggle('lit', marks[i] === 1);
+      const auto = store.settings.autoDots && marks[i] === 0 && (rowHas[r] || colHas[col]);
+      const want = marks[i] === 1 ? 'L' : solved ? '' : marks[i] === 2 ? 'D' : auto ? 'F' : '';
+      if (c.dataset.v !== want) { // only touch the DOM when the cell really changes (keeps animations smooth)
+        c.dataset.v = want;
+        c.innerHTML = want === 'L' ? LANTERN : want === 'D' ? '<i class="dot"></i>' : want === 'F' ? '<i class="dot faint"></i>' : '';
+      }
+      c.setAttribute('aria-label', `Row ${r + 1}, column ${col + 1}: ${marks[i] === 1 ? 'lantern' : marks[i] === 2 ? 'marked dark' : 'empty'}`);
+    }
+    if (res.solved && !solved) win();
+  }
+
+  function flash(idxs, cls = 'pulse') {
+    idxs.forEach((i) => { cells[i].classList.remove(cls); void cells[i].offsetWidth; cells[i].classList.add(cls); });
+  }
+
+  // Player state for the logic engine: only trust lanterns/dots that agree with the solution.
+  function engineState() {
+    const st = G.initState(n, clues);
+    for (let i = 0; i < n * n; i++) {
+      if (clues[i] >= 0) continue;
+      const isSol = p.solution[Math.floor(i / n)] === i % n;
+      if (marks[i] === 1 && isSol) st[i] = G.LANTERN;
+      if (marks[i] === 2 && !isSol) st[i] = G.EMPTY;
+    }
+    return st;
+  }
+  // Next deduction worth showing: "row/column already done" steps are obvious from the
+  // helper dots, so apply them silently and move on to the first interesting one.
+  function nextUseful(level) {
+    const st = engineState();
+    for (let k = 0; k < n * n; k++) {
+      const d = G.nextDeduction(n, clues, st, level);
+      if (!d || d.rule !== 'line-done') return d;
+      d.cells.forEach((i) => { st[i] = d.set; });
+    }
+    return null;
+  }
+  function wrongMarks() {
+    const out = [];
+    for (let i = 0; i < n * n; i++) {
+      const isSol = p.solution[Math.floor(i / n)] === i % n;
+      if ((marks[i] === 1 && !isSol) || (marks[i] === 2 && isSol)) out.push(i);
+    }
+    return out;
+  }
+  // Persistent highlight: targets glow gold, the reason (number/line) glows violet.
+  function markTargets(targets, focus) {
+    cells.forEach((c) => c.classList.remove('target', 'reason'));
+    focus.forEach((i) => cells[i].classList.add('reason'));
+    targets.forEach((i) => cells[i].classList.add('target'));
+  }
+  let lastHint = null;
+  async function hint() {
+    if (solved) return;
+    // Pressing Hint again without changing the board just shows the same hint: no charge.
+    if (lastHintAt === version && lastHint) { lastHint(); return; }
+    if (Ads.available && !tut && hints >= FREE_HINTS) {
+      if (!confirm('Watch a short video for another hint?')) return;
+      if (!(await Ads.rewarded())) { toast('No video right now. Try again in a moment.'); return; }
+    }
+    const wrong = wrongMarks();
+    let showIt;
+    if (wrong.length) {
+      showIt = () => { flash(wrong, 'pulse-bad'); coach(`${wrong.length === 1 ? 'This mark is' : 'These marks are'} not right. Tap Undo or change ${wrong.length === 1 ? 'it' : 'them'}.`); };
+    } else {
+      const d = nextUseful(2);
+      if (!d) { coach('You are on track. Look at the numbers with the fewest open cells around them.'); return; }
+      showIt = () => {
+        markTargets(d.set === G.LANTERN ? d.cells.slice(0, 1) : d.cells, d.focus);
+        coach(d.text + (d.set === G.LANTERN ? ' Tap the glowing cell to light it.' : ' The glowing cells stay dark: press and hold to mark them.'));
+      };
+    }
+    if (!tut) hints++;
+    lastHintAt = version; lastHint = showIt; showIt(); persist();
+  }
+  function coach(text) { msg.hidden = false; msg.textContent = text; }
+
+  // Guided puzzle: walk through the engine's own deductions, one at a time.
+  function tutorialAdvance() {
+    markTargets([], []);
+    const d = nextUseful(0);
+    if (!d) { tutorialStep = null; return; }
+    const targets = d.set === G.LANTERN ? d.cells.slice(0, 1) : d.cells.slice();
+    tutorialStep = { set: d.set, cells: targets };
+    markTargets(targets, d.focus);
+    coach(d.text + (d.set === G.LANTERN ? ' Tap the glowing cell to place a lantern.' : (targets.length > 1 ? ' Tap a glowing cell to mark them all dark.' : ' Tap the glowing cell to mark it dark.')));
+  }
+
+  function win() {
+    solved = true; clearInterval(timer);
+    markTargets([], []);
+    board.classList.add('solved');
+    cells.forEach((c, i) => { if (clues[i] < 0 && marks[i] !== 1) { c.innerHTML = ''; c.dataset.v = ''; } });
+    winSound(); buzz([15, 40, 15]);
+    if (!tut) store.solved++;
+    let result = null;
+    if (meta.mode === 'daily') {
+      result = { num: meta.num, time: seconds, hints, n, date: todayKey() };
+      store.daily[meta.num] = result; store.inProgress = null;
+      store.maxStreak = Math.max(store.maxStreak || 0, currentStreak());
+    } else if (meta.mode === 'practice') {
+      const k = `${n}-${p.difficulty}`;
+      if (!hints && (!store.best[k] || seconds < store.best[k])) store.best[k] = seconds;
+    } else if (tut) { store.tutorialDone = true; }
+    else if (meta.mode === 'journey') { store.journey = Math.max(store.journey || 0, meta.level); }
+    else if (meta.mode === 'archive') {
+      const prev = store.archive[meta.num];
+      if (!prev || seconds < prev.time) store.archive[meta.num] = { time: seconds, hints };
+    }
+    save();
+    // light the lanterns one after another, then show the result card (only if still on this board)
+    const lit = cells.filter((c) => c.classList.contains('lit'));
+    lit.forEach((c, k) => setTimeout(() => c.classList.add('bloom'), 120 * k));
+    setTimeout(() => {
+      if (!board.isConnected) return;
+      msg.hidden = true; tools.remove();
+      const card = el(`<div class="card result">
+        <div class="eyebrow">${tut ? 'You got it' : 'Solved'}</div>
+        <div class="big">${tut ? 'Well done!' : fmt(seconds)}</div>
+        <div class="muted">${tut ? 'That is everything you need. Every puzzle works the same way.' : `${hints ? `${hints} hint${hints > 1 ? 's' : ''}` : 'No hints'}${meta.mode === 'daily' ? ` · ${FLAME}streak ${currentStreak()}` : ''}`}</div>
+      </div>`);
+      root.append(card);
+      if (meta.mode === 'daily') root.append(btn('Share result', () => share(result), 'primary'));
+      if (meta.mode === 'practice') root.append(btn('Next puzzle', async () => {
+        store.practiceSolves = (store.practiceSolves || 0) + 1; save();
+        if (Ads.available && store.practiceSolves % 3 === 0) await Ads.interstitial();
+        startPractice(true);
+      }, 'primary'));
+      if (tut) root.append(btn('Play today\'s puzzle', () => {
+        const num = G.dailyNumber();
+        playScreenWhenReady(() => G.daily(num), { mode: 'daily', num }, `Daily #${num}`, true);
+      }, 'primary'));
+      if (meta.mode === 'journey' && meta.level < JOURNEY_LEN) root.append(btn(`Level ${meta.level + 1}`, async () => {
+        if (Ads.available && meta.level % 4 === 0) await Ads.interstitial();
+        startJourney(meta.level + 1, true);
+      }, 'primary'));
+      root.append(btn('Home', home));
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120 * lit.length + 400);
+  }
+
+  render();
+  if (tut) {
+    coach('One lantern in every row and column. Numbers count the lanterns touching them. Follow the glow.');
+    setTimeout(() => { if (board.isConnected && !tutorialStep) tutorialAdvance(); }, 1400);
+  }
+}
+
+// ---------------- share ----------------
+function share(r) {
+  const glyphs = '🏮'.repeat(Math.min(r.n, 8));
+  const text = `Glimmer #${r.num} ${r.n}×${r.n}\n${glyphs}\n⏱ ${fmt(r.time)} · ${r.hints ? `💡 ${r.hints}` : '✨ no hints'} · 🔥 ${currentStreak()}\n${location.origin}${location.pathname}`;
+  if (navigator.share) navigator.share({ text }).catch(() => {});
+  else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast('Copied to clipboard')).catch(() => toast(text, 4000));
+  else toast(text, 4000);
+}
+
+// ---------------- boot ----------------
+history.replaceState({ d: 0 }, '');
+stack = [makeEntry(homeScreen, 'Glimmer')];
+show();
+// Save in-progress boards when the app goes to the background; refresh home after midnight.
+let shownDay = G.dailyNumber();
+function dayCheck() { if (G.dailyNumber() !== shownDay) { shownDay = G.dailyNumber(); if (stack.length === 1) show(); } }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { stack.forEach((e) => e.persist && e.persist()); return; }
+  dayCheck();
+});
+setInterval(dayCheck, 60000);
+// Offline support. Skipped on the dev server (127.0.0.1) so edits show up immediately.
+const DEV = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+if ('serviceWorker' in navigator && !DEV) navigator.serviceWorker.register('sw.js').catch(() => {});
