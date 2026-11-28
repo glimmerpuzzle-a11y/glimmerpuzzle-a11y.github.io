@@ -138,7 +138,9 @@
     return cap;
   }
 
-  // Find the next deduction (or null). Each deduction: {rule, set: LANTERN|EMPTY, cells:[...], focus:[...], text}
+  // Find the next deduction (or null). Each deduction: {rule, set: LANTERN|EMPTY, cells:[...], focus:[...], args, text}
+  // `args` carries the numbers behind the explanation so the UI can word it in any language;
+  // `text` is the English wording (kept for tools and tests).
   function nextDeduction(n, clues, st, level) {
     const rc = (i) => `row ${Math.floor(i / n) + 1}, column ${(i % n) + 1}`;
     // A. a row/column that has its lantern: the rest of it is empty
@@ -146,7 +148,7 @@
       const cells = lineCells(n, kind, k);
       if (cells.some((i) => st[i] === LANTERN)) {
         const U = cells.filter((i) => st[i] === UNKNOWN);
-        if (U.length) return { rule: 'line-done', set: EMPTY, cells: U, focus: cells.filter((i) => st[i] === LANTERN),
+        if (U.length) return { rule: 'line-done', set: EMPTY, cells: U, focus: cells.filter((i) => st[i] === LANTERN), args: { kind },
           text: `This ${kind === 'row' ? 'row' : 'column'} already has its lantern, so every other cell in it stays dark.` };
       }
     }
@@ -157,10 +159,10 @@
       const L = nb.filter((j) => st[j] === LANTERN).length;
       const U = nb.filter((j) => st[j] === UNKNOWN);
       if (!U.length) continue;
-      if (L === v) return { rule: 'number-full', set: EMPTY, cells: U, focus: [i],
+      if (L === v) return { rule: 'number-full', set: EMPTY, cells: U, focus: [i], args: { v },
         text: v === 0 ? 'A 0 means no lantern may touch it, so every cell around it stays dark.'
           : `This ${v} already touches ${v} lantern${v === 1 ? '' : 's'}, so the other cells around it stay dark.` };
-      if (L + U.length === v) return { rule: 'number-needs', set: LANTERN, cells: U.slice(0, 1), focus: [i],
+      if (L + U.length === v) return { rule: 'number-needs', set: LANTERN, cells: U.slice(0, 1), focus: [i], args: { v },
         text: `This ${v} needs every open cell around it to hold a lantern.` };
     }
     // D. only one open spot left in a row/column
@@ -168,7 +170,7 @@
       const cells = lineCells(n, kind, k);
       if (cells.some((i) => st[i] === LANTERN)) continue;
       const U = cells.filter((i) => st[i] === UNKNOWN);
-      if (U.length === 1) return { rule: 'single', set: LANTERN, cells: U, focus: cells,
+      if (U.length === 1) return { rule: 'single', set: LANTERN, cells: U, focus: cells, args: { kind },
         text: `Only one cell is left in this ${kind === 'row' ? 'row' : 'column'}, so its lantern goes there.` };
     }
     if (level < 1) return null;
@@ -189,7 +191,7 @@
           if (!line.some((j) => st[j] === UNKNOWN && nbSet.has(j))) continue;
           for (const j of line) if (st[j] === UNKNOWN && !nbSet.has(j)) elim.push(j);
         }
-        if (elim.length) return { rule: 'squeeze', set: EMPTY, cells: elim, focus: [i],
+        if (elim.length) return { rule: 'squeeze', set: EMPTY, cells: elim, focus: [i], args: { v, need, kind },
           text: `This ${v} still needs ${need} lantern${need === 1 ? '' : 's'}, and each ${kind === 'row' ? 'row' : 'column'} beside it can give at most one. So those ${kind === 'row' ? 'rows' : 'columns'} must place their lantern next to the ${v}, never further away.` };
       }
     }
@@ -198,7 +200,7 @@
     for (let i = 0; i < n * n; i++) {
       if (st[i] !== UNKNOWN) continue;
       const t = st.slice(); t[i] = LANTERN;
-      if (propagate(n, clues, t, 1) === 'contradiction') return { rule: 'what-if', set: EMPTY, cells: [i], focus: [i],
+      if (propagate(n, clues, t, 1) === 'contradiction') return { rule: 'what-if', set: EMPTY, cells: [i], focus: [i], args: {},
         text: `Imagine a lantern here: following the rules quickly leads to a broken row, column or number. So this cell stays dark.` };
     }
     return null;

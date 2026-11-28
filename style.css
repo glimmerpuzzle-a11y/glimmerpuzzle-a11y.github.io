@@ -125,3 +125,18 @@ main { max-width: 520px; margin: 0 auto; padding: 6px 12px calc(28px + env(safe-
 .cell:focus-visible { outline: 3px solid #9d8cff; outline-offset: 1px; }
 .screen[hidden] { display: none; }
 .jl:disabled { cursor: default; }
+.btn .arch { display: flex; flex-direction: column; text-align: left; }
+.btn .arch .small { font-size: 13px; }
+.btn .kv { align-items: center; }
+.privacy h1 { font-size: 20px; margin: 0 0 6px; color: var(--gold); }
+.privacy h2 { font-size: 16px; margin: 18px 0 4px; }
+.privacy p { margin: 6px 0; line-height: 1.5; }
+.privacy a { color: var(--gold); overflow-wrap: anywhere; }
+/* Short phones (e.g. 360x640): keep board, hint and the tool bar on one screen. */
+@media (max-height: 700px) {
+  .hud { margin-bottom: 6px; }
+  .coach { margin-top: 8px; padding: 8px 10px; font-size: 14px; line-height: 1.35; }
+  .tools { margin-top: 8px; }
+  .tools .btn { padding: 10px 6px; }
+  .board { max-width: max(240px, calc(100svh - 330px)); margin-inline: auto; }
+}
