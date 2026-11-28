@@ -73,17 +73,60 @@ function tone(freq, when = 0, dur = 0.35, vol = 0.08, type = 'sine') {
 }
 const PENTA = [392, 440, 523.25, 587.33, 659.25, 783.99, 880, 1046.5]; // G major pentatonic
 const buzz = (ms) => { if (store.settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch { /* ignore */ } };
-function winSound() { [0, 2, 4, 5, 7].forEach((k, i) => tone(PENTA[k], i * 0.09, 0.6, 0.07, 'triangle')); }
+// Washi sound set, synthesized (no files, so nothing to license):
+// wood block tap, paper rustle, kalimba pluck.
+function ctx() { if (!store.settings.sound) return null; try { return (actx = actx || new (window.AudioContext || window.webkitAudioContext)()); } catch { return null; } }
+function woodTap(pitch = 1) {
+  const a = ctx(); if (!a) return;
+  try {
+    const t = a.currentTime;
+    [[620 * pitch, 0.10, 0.06], [1340 * pitch, 0.04, 0.035]].forEach(([f, vol, dur]) => {
+      const o = a.createOscillator(), g = a.createGain(), bp = a.createBiquadFilter();
+      o.type = 'sine'; o.frequency.setValueAtTime(f * 1.15, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.02);
+      bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = 6;
+      g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(bp).connect(g).connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+    });
+  } catch { /* audio unavailable */ }
+}
+let noiseBuf = null;
+function paperRustle(vol = 0.05) {
+  const a = ctx(); if (!a) return;
+  try {
+    if (!noiseBuf) { noiseBuf = a.createBuffer(1, a.sampleRate * 0.25, a.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (Math.random() < 0.3 ? 1 : 0.35); }
+    const t = a.currentTime, src = a.createBufferSource(), hp = a.createBiquadFilter(), g = a.createGain();
+    src.buffer = noiseBuf; hp.type = 'highpass'; hp.frequency.value = 2400;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    src.connect(hp).connect(g).connect(a.destination); src.start(t); src.stop(t + 0.14);
+  } catch { /* audio unavailable */ }
+}
+function kalimba(freq, when = 0, vol = 0.08) {
+  const a = ctx(); if (!a) return;
+  try {
+    const t = a.currentTime + when;
+    [[1, vol, 1.1], [2.76, vol * 0.25, 0.25], [5.4, vol * 0.08, 0.12]].forEach(([m, v, dur]) => {
+      const o = a.createOscillator(), g = a.createGain();
+      o.type = 'sine'; o.frequency.value = freq * m;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur + 0.05);
+    });
+  } catch { /* audio unavailable */ }
+}
+function winSound() { [0, 2, 4, 5, 7, 4].forEach((k, i) => kalimba(PENTA[k], i * 0.13, 0.08)); }
 
 // ---------------- art (inline SVG) ----------------
 // The lantern gradient lives once in index.html (#lg): a gradient defined inside a hidden
 // screen would stop rendering for every lantern that points at it.
 const LANTERN = `<svg class="lantern" viewBox="0 0 64 64" aria-hidden="true">
-  <rect x="26" y="6" width="12" height="5" rx="2" fill="#7a4a1c"/>
-  <path d="M32 11 C14 15 12 46 32 52 C52 46 50 15 32 11Z" fill="url(#lg)"/>
-  <path d="M32 11 C24 18 24 45 32 52 M32 11 C40 18 40 45 32 52" stroke="#c76b17" stroke-width="1.6" fill="none" opacity=".55"/>
-  <rect x="26" y="51" width="12" height="5" rx="2" fill="#7a4a1c"/>
-  <path d="M32 56 v5" stroke="#c76b17" stroke-width="2" stroke-linecap="round"/>
+  <path d="M32 1 v5" stroke="#2f4858" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="23" y="6" width="18" height="5" rx="1.5" fill="#2b2a26"/>
+  <path d="M23 11 C10 15 10 47 23 51 H41 C54 47 54 15 41 11Z" fill="url(#lg)"/>
+  <g stroke="#7f2f20" stroke-width="1.1" fill="none" opacity=".45">
+    <path d="M14.5 19 H49.5 M12.2 25 H51.8 M11.6 31 H52.4 M12.2 37 H51.8 M14.5 43 H49.5"/>
+  </g>
+  <path d="M32 11 C26 20 26 42 32 51" stroke="#fff3d6" stroke-width="1.2" fill="none" opacity=".35"/>
+  <rect x="23" y="51" width="18" height="5" rx="1.5" fill="#2b2a26"/>
+  <path d="M32 56 v6" stroke="#c8553d" stroke-width="2" stroke-linecap="round"/>
 </svg>`;
 const FLAME = '<svg class="flame" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-3 2-4 2-7 2 1 3 3 3 5 1-2 1-5 0-9z" fill="#ff9f2e"/><path d="M12 12c.6 2 2.5 2.8 2.5 5a2.5 2.5 0 0 1-5 0c0-1.6 1.2-2.4 2.5-5z" fill="#ffd36b"/></svg>';
 
@@ -404,7 +447,7 @@ function playScreen(p, meta) {
     // Guided puzzle: one tap marks all the dark cells of the current step at once.
     if (tutorialStep && tutorialStep.set === G.EMPTY) {
       tutorialStep.cells.slice().forEach((j) => { marks[j] = 2; });
-      version++; tone(196, 0, 0.12, 0.03); buzz(4); render();
+      version++; paperRustle(0.04); buzz(4); render();
       tutorialStep.cells = []; tutorialAdvance();
       return;
     }
@@ -412,8 +455,8 @@ function playScreen(p, meta) {
     marks[i] = tutorialStep ? 1 : hold ? (marks[i] === 2 ? 0 : 2) : (marks[i] + 1) % 3;
     if (marks[i] === before) return;
     undo.push([i, before]); version++;
-    if (marks[i] === 1) { tone(PENTA[i % n] * (1 + Math.floor(i / n) / n / 2), 0, 0.45, 0.07, 'triangle'); buzz(8); }
-    else if (marks[i] === 2) { tone(196, 0, 0.12, 0.03); buzz(hold ? 15 : 4); }
+    if (marks[i] === 1) { woodTap(1 + (i % n) / (n * 3)); paperRustle(0.035); buzz(8); }
+    else if (marks[i] === 2) { paperRustle(0.045); buzz(hold ? 15 : 4); }
     render(); persist();
     if (tutorialStep) { tutorialStep.cells = tutorialStep.cells.filter((j) => j !== i); if (!tutorialStep.cells.length) tutorialAdvance(); }
   }
@@ -531,7 +574,7 @@ function playScreen(p, meta) {
 
   function win() {
     solved = true; clearInterval(timer);
-    markTargets([], []);
+    markTargets([], []); msg.hidden = true;
     board.classList.add('solved');
     cells.forEach((c, i) => { if (clues[i] < 0 && marks[i] !== 1) { c.innerHTML = ''; c.dataset.v = ''; } });
     winSound(); buzz([15, 40, 15]);
@@ -558,6 +601,7 @@ function playScreen(p, meta) {
       if (!board.isConnected) return;
       msg.hidden = true; tools.remove();
       const card = el(`<div class="card result">
+        <div class="seal" aria-hidden="true">${LANTERN}</div>
         <div class="eyebrow">${tut ? t('youGotIt') : t('solved')}</div>
         <div class="big">${tut ? t('wellDone') : fmt(seconds)}</div>
         <div class="muted">${tut ? t('tutDone') : `${hints ? t('hintsN', { k: hints }) : t('noHints')}${meta.mode === 'daily' ? ` · ${FLAME}${t('streakN', { k: currentStreak() })}` : ''}`}</div>
