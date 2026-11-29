@@ -9,12 +9,13 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css" id="themeCss">
+  <script>try { if ((JSON.parse(localStorage.getItem("glimmer-v1")) || {}).settings.theme === "night") { document.getElementById("themeCss").href = "style-night.css"; document.querySelector('meta[name="theme-color"]').content = "#0f0d24"; } } catch (e) {}</script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
     <defs>
-      <radialGradient id="lg" cx="50%" cy="55%" r="55%"><stop offset="0" stop-color="#ffe9b0"/><stop offset=".32" stop-color="#f2a541"/><stop offset=".72" stop-color="#c8553d"/><stop offset="1" stop-color="#8f2f1f"/></radialGradient>
+      <radialGradient id="lg" cx="50%" cy="55%" r="55%"><stop id="lg0" offset="0" stop-color="#ffe9b0"/><stop id="lg1" offset=".32" stop-color="#f2a541"/><stop id="lg2" offset=".72" stop-color="#c8553d"/><stop id="lg3" offset="1" stop-color="#8f2f1f"/></radialGradient>
     </defs>
   </svg>
   <header class="top">

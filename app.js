@@ -10,7 +10,7 @@ let $view = $main; // the node the current screen renders into (set by the navig
 
 // ---------------- persistence (per device, always guarded) ----------------
 const KEY = 'glimmer-v1';
-const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false });
+const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true, theme: 'washi' }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false });
 function load() {
   const base = fresh();
   try {
@@ -25,6 +25,7 @@ function load() {
   } catch { return base; }
 }
 let store = load();
+if (store.settings.theme !== 'night') store.settings.theme = 'washi';
 function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* storage blocked: play on */ } }
 
 // ---------------- small helpers ----------------
@@ -112,12 +113,15 @@ function kalimba(freq, when = 0, vol = 0.08) {
     });
   } catch { /* audio unavailable */ }
 }
-function winSound() { [0, 2, 4, 5, 7, 4].forEach((k, i) => kalimba(PENTA[k], i * 0.13, 0.08)); }
+function winSound() {
+  if (isNight()) { [0, 2, 4, 5, 7].forEach((k, i) => tone(PENTA[k], i * 0.09, 0.6, 0.07, 'triangle')); return; }
+  [0, 2, 4, 5, 7, 4].forEach((k, i) => kalimba(PENTA[k], i * 0.13, 0.08));
+}
 
 // ---------------- art (inline SVG) ----------------
 // The lantern gradient lives once in index.html (#lg): a gradient defined inside a hidden
 // screen would stop rendering for every lantern that points at it.
-const LANTERN = `<svg class="lantern" viewBox="0 0 64 64" aria-hidden="true">
+const LANTERN_WASHI = `<svg class="lantern" viewBox="0 0 64 64" aria-hidden="true">
   <path d="M32 1 v5" stroke="#2f4858" stroke-width="1.6" stroke-linecap="round"/>
   <rect x="23" y="6" width="18" height="5" rx="1.5" fill="#2b2a26"/>
   <path d="M23 11 C10 15 10 47 23 51 H41 C54 47 54 15 41 11Z" fill="url(#lg)"/>
@@ -128,6 +132,29 @@ const LANTERN = `<svg class="lantern" viewBox="0 0 64 64" aria-hidden="true">
   <rect x="23" y="51" width="18" height="5" rx="1.5" fill="#2b2a26"/>
   <path d="M32 56 v6" stroke="#c8553d" stroke-width="2" stroke-linecap="round"/>
 </svg>`;
+
+const LANTERN_NIGHT = `<svg class="lantern" viewBox="0 0 64 64" aria-hidden="true">
+  <rect x="26" y="6" width="12" height="5" rx="2" fill="#7a4a1c"/>
+  <path d="M32 11 C14 15 12 46 32 52 C52 46 50 15 32 11Z" fill="url(#lg)"/>
+  <path d="M32 11 C24 18 24 45 32 52 M32 11 C40 18 40 45 32 52" stroke="#c76b17" stroke-width="1.6" fill="none" opacity=".55"/>
+  <rect x="26" y="51" width="12" height="5" rx="2" fill="#7a4a1c"/>
+  <path d="M32 56 v5" stroke="#c76b17" stroke-width="2" stroke-linecap="round"/>
+</svg>`;
+// Theme: 'washi' (paper lanterns, default) or 'night' (the original night lake).
+// LANTERN is read at render time, so reassigning it re-skins every screen drawn afterwards.
+let LANTERN = LANTERN_WASHI;
+const THEME_STOPS = { washi: ['#ffe9b0', '#f2a541', '#c8553d', '#8f2f1f'], night: ['#fff4c2', '#ffc94d', '#ffc94d', '#e07a1f'] };
+function applyTheme() {
+  const night = store.settings.theme === 'night';
+  LANTERN = night ? LANTERN_NIGHT : LANTERN_WASHI;
+  const css = document.getElementById('themeCss');
+  const href = night ? 'style-night.css' : 'style.css';
+  if (css && css.getAttribute('href') !== href) css.setAttribute('href', href);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = night ? '#0f0d24' : '#f4ecdc';
+  THEME_STOPS[night ? 'night' : 'washi'].forEach((c, i) => { const s = document.getElementById('lg' + i); if (s) s.setAttribute('stop-color', c); });
+}
+const isNight = () => store.settings.theme === 'night';
 const FLAME = '<svg class="flame" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-3 2-4 2-7 2 1 3 3 3 5 1-2 1-5 0-9z" fill="#ff9f2e"/><path d="M12 12c.6 2 2.5 2.8 2.5 5a2.5 2.5 0 0 1-5 0c0-1.6 1.2-2.4 2.5-5z" fill="#ffd36b"/></svg>';
 
 // ---------------- navigation ----------------
@@ -319,6 +346,16 @@ function settingsScreen() {
   });
   lc.append(seg);
   $view.append(lc);
+  const tc = el(`<div class="card"><div class="eyebrow">${t('theme')}</div></div>`);
+  const tseg = el('<div class="seg theme"></div>');
+  [['washi', t('themeWashi')], ['night', t('themeNight')]].forEach(([k, label]) => {
+    const on = (store.settings.theme || 'washi') === k;
+    const b = el(`<button class="${on ? 'on' : ''}" aria-pressed="${on}">${label}</button>`);
+    b.onclick = () => { if (on) return; store.settings.theme = k; save(); applyTheme(); show(); };
+    tseg.append(b);
+  });
+  tc.append(tseg);
+  $view.append(tc);
   opt('sound', t('sound'), t('soundHint'));
   opt('haptics', t('vibration'), t('vibrationHint'));
   opt('autoDots', t('dots'), t('dotsHint'));
@@ -447,7 +484,7 @@ function playScreen(p, meta) {
     // Guided puzzle: one tap marks all the dark cells of the current step at once.
     if (tutorialStep && tutorialStep.set === G.EMPTY) {
       tutorialStep.cells.slice().forEach((j) => { marks[j] = 2; });
-      version++; paperRustle(0.04); buzz(4); render();
+      version++; if (isNight()) tone(196, 0, 0.12, 0.03); else paperRustle(0.04); buzz(4); render();
       tutorialStep.cells = []; tutorialAdvance();
       return;
     }
@@ -455,8 +492,8 @@ function playScreen(p, meta) {
     marks[i] = tutorialStep ? 1 : hold ? (marks[i] === 2 ? 0 : 2) : (marks[i] + 1) % 3;
     if (marks[i] === before) return;
     undo.push([i, before]); version++;
-    if (marks[i] === 1) { woodTap(1 + (i % n) / (n * 3)); paperRustle(0.035); buzz(8); }
-    else if (marks[i] === 2) { paperRustle(0.045); buzz(hold ? 15 : 4); }
+    if (marks[i] === 1) { if (isNight()) tone(PENTA[i % n] * (1 + Math.floor(i / n) / n / 2), 0, 0.45, 0.07, 'triangle'); else { woodTap(1 + (i % n) / (n * 3)); paperRustle(0.035); } buzz(8); }
+    else if (marks[i] === 2) { if (isNight()) tone(196, 0, 0.12, 0.03); else paperRustle(0.045); buzz(hold ? 15 : 4); }
     render(); persist();
     if (tutorialStep) { tutorialStep.cells = tutorialStep.cells.filter((j) => j !== i); if (!tutorialStep.cells.length) tutorialAdvance(); }
   }
@@ -640,6 +677,7 @@ function share(r) {
 }
 
 // ---------------- boot ----------------
+applyTheme();
 applyStaticTexts();
 history.replaceState({ d: 0 }, '');
 stack = [makeEntry(homeScreen, 'Glimmer')];
