@@ -10,7 +10,7 @@ let $view = $main; // the node the current screen renders into (set by the navig
 
 // ---------------- persistence (per device, always guarded) ----------------
 const KEY = 'glimmer-v1';
-const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true, theme: 'washi' }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false });
+const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true, theme: 'washi', colorblind: false }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false });
 function load() {
   const base = fresh();
   try {
@@ -25,7 +25,7 @@ function load() {
   } catch { return base; }
 }
 let store = load();
-if (store.settings.theme !== 'night') store.settings.theme = 'washi';
+if (!['washi', 'night', 'sakura'].includes(store.settings.theme)) store.settings.theme = 'washi';
 function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* storage blocked: play on */ } }
 
 // ---------------- small helpers ----------------
@@ -143,17 +143,22 @@ const LANTERN_NIGHT = `<svg class="lantern" viewBox="0 0 64 64" aria-hidden="tru
 // Theme: 'washi' (paper lanterns, default) or 'night' (the original night lake).
 // LANTERN is read at render time, so reassigning it re-skins every screen drawn afterwards.
 let LANTERN = LANTERN_WASHI;
-const THEME_STOPS = { washi: ['#ffe9b0', '#f2a541', '#c8553d', '#8f2f1f'], night: ['#fff4c2', '#ffc94d', '#ffc94d', '#e07a1f'] };
+const THEME_STOPS = { washi: ['#ffe9b0', '#f2a541', '#c8553d', '#8f2f1f'], night: ['#fff4c2', '#ffc94d', '#ffc94d', '#e07a1f'], sakura: ['#ffe3ef', '#f7a8c6', '#e26d9c', '#b24a78'] };
 function applyTheme() {
-  const night = store.settings.theme === 'night';
+  const theme = store.settings.theme || 'washi';
+  const night = theme === 'night';
+  const sakura = theme === 'sakura';
   LANTERN = night ? LANTERN_NIGHT : LANTERN_WASHI;
   const css = document.getElementById('themeCss');
   const href = night ? 'style-night.css' : 'style.css';
   if (css && css.getAttribute('href') !== href) css.setAttribute('href', href);
+  document.body.classList.toggle('theme-sakura', sakura);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = night ? '#0f0d24' : '#f4ecdc';
-  THEME_STOPS[night ? 'night' : 'washi'].forEach((c, i) => { const s = document.getElementById('lg' + i); if (s) s.setAttribute('stop-color', c); });
+  if (meta) meta.content = night ? '#0f0d24' : sakura ? '#fbe9f0' : '#f4ecdc';
+  THEME_STOPS[night ? 'night' : sakura ? 'sakura' : 'washi'].forEach((c, i) => { const s = document.getElementById('lg' + i); if (s) s.setAttribute('stop-color', c); });
 }
+// Accessibility: a colour-blind player gets a shape cue on errors, not colour alone.
+function applyA11y() { document.body.classList.toggle('cblind', !!(store.settings && store.settings.colorblind)); }
 const isNight = () => store.settings.theme === 'night';
 const FLAME = '<svg class="flame" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-3 2-4 2-7 2 1 3 3 3 5 1-2 1-5 0-9z" fill="#ff9f2e"/><path d="M12 12c.6 2 2.5 2.8 2.5 5a2.5 2.5 0 0 1-5 0c0-1.6 1.2-2.4 2.5-5z" fill="#ffd36b"/></svg>';
 
@@ -330,9 +335,9 @@ function statsScreen() {
 
 function settingsScreen() {
   const c = el('<div class="card"></div>');
-  const opt = (key, label, hint) => {
+  const opt = (key, label, hint, after) => {
     const row = el(`<label class="toggle"><span><b>${label}</b><br><span class="muted">${hint}</span></span><input type="checkbox" ${store.settings[key] ? 'checked' : ''}></label>`);
-    row.querySelector('input').onchange = (e) => { store.settings[key] = e.target.checked; save(); };
+    row.querySelector('input').onchange = (e) => { store.settings[key] = e.target.checked; save(); if (after) after(); };
     c.append(row);
   };
   // Language first: a player who landed in the wrong language finds it at the top.
@@ -348,7 +353,7 @@ function settingsScreen() {
   $view.append(lc);
   const tc = el(`<div class="card"><div class="eyebrow">${t('theme')}</div></div>`);
   const tseg = el('<div class="seg theme"></div>');
-  [['washi', t('themeWashi')], ['night', t('themeNight')]].forEach(([k, label]) => {
+  [['washi', t('themeWashi')], ['night', t('themeNight')], ['sakura', t('themeSakura')]].forEach(([k, label]) => {
     const on = (store.settings.theme || 'washi') === k;
     const b = el(`<button class="${on ? 'on' : ''}" aria-pressed="${on}">${label}</button>`);
     b.onclick = () => { if (on) return; store.settings.theme = k; save(); applyTheme(); show(); };
@@ -359,6 +364,7 @@ function settingsScreen() {
   opt('sound', t('sound'), t('soundHint'));
   opt('haptics', t('vibration'), t('vibrationHint'));
   opt('autoDots', t('dots'), t('dotsHint'));
+  opt('colorblind', t('colorblind'), t('colorblindHint'), applyA11y);
   $view.append(c);
   $view.append(btn(t('replayGuided'), startTutorial));
   const foot = el(`<p class="muted center">${t('footer')} <a href="privacy.html" class="link">${t('privacy')}</a></p>`);
@@ -678,6 +684,7 @@ function share(r) {
 
 // ---------------- boot ----------------
 applyTheme();
+applyA11y();
 applyStaticTexts();
 history.replaceState({ d: 0 }, '');
 stack = [makeEntry(homeScreen, 'Glimmer')];

@@ -154,3 +154,8 @@ main { max-width: 520px; margin: 0 auto; padding: 6px 12px calc(28px + env(safe-
 .seal svg { width: 34px; height: 34px; }
 @keyframes stamp { from { transform: scale(1.8); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 .jl.locked { opacity: .55; }
+
+/* ---- Colour-blind mode: mark state with shape, not colour alone. ---- */
+body.cblind .cell.err { outline: 3px dashed var(--bad); outline-offset: -3px; }
+body.cblind .cell.err::after { content: "\2715"; position: absolute; top: 0; right: 3px; font-size: 13px; font-weight: 900; line-height: 1; color: var(--bad); pointer-events: none; z-index: 2; }
+body.cblind .cell.num.done::after { content: "\2713"; position: absolute; top: 0; right: 3px; font-size: 12px; font-weight: 900; line-height: 1; color: var(--gold); pointer-events: none; z-index: 2; }
