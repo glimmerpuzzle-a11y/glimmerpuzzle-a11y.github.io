@@ -91,6 +91,7 @@ main { max-width: 520px; margin: 0 auto; padding: 6px 12px calc(28px + env(safe-
 .coach { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--panel); border: 1px solid rgba(157, 140, 255, .5); font-size: 15.5px; }
 .tools { display: flex; gap: 8px; margin-top: 14px; }
 .tools .btn { margin: 0; padding: 12px 6px; font-size: 15px; }
+.tools .btn.on { border-color: var(--gold); box-shadow: inset 0 0 0 2px var(--gold); font-weight: 800; }
 .result { text-align: center; margin-top: 16px; }
 .big { font-size: 40px; font-weight: 800; margin: 2px 0; }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 8px; text-align: center; }
@@ -159,3 +160,27 @@ main { max-width: 520px; margin: 0 auto; padding: 6px 12px calc(28px + env(safe-
 body.cblind .cell.err { outline: 3px dashed var(--bad); outline-offset: -3px; }
 body.cblind .cell.err::after { content: "\2715"; position: absolute; top: 0; right: 3px; font-size: 13px; font-weight: 900; line-height: 1; color: var(--bad); pointer-events: none; z-index: 2; }
 body.cblind .cell.num.done::after { content: "\2713"; position: absolute; top: 0; right: 3px; font-size: 12px; font-weight: 900; line-height: 1; color: var(--gold); pointer-events: none; z-index: 2; }
+/* Lone Lanterns: "new" tag on home, the rule-4 picture on the pack screen */
+.tag { display: inline-block; vertical-align: 2px; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; letter-spacing: .4px; text-transform: uppercase; background: var(--gold); color: #fff8ee; }
+.lone-rule { display: flex; gap: 12px; align-items: center; margin: 10px 0 8px; }
+.mini { flex: 0 0 78px; display: grid; grid-template-columns: repeat(3, 24px); grid-template-rows: repeat(3, 24px); gap: 3px; width: 78px; height: 78px; }
+.mini i { min-width: 0; min-height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; border-radius: 5px; border: 1px solid var(--line); background: var(--cell); }
+.mini i .dot { width: 24%; height: 24%; }
+.mini i.on { background: var(--gold-soft); }
+.mini .lantern { width: 20px; height: 20px; display: block; }
+/* Badges */
+.badges { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.badge { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--fibre), var(--cell); box-shadow: var(--shadow); }
+.badge-icon { flex: 0 0 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--gold-soft); }
+.badge-icon .lantern { width: 30px; height: 30px; }
+.badge.earned .badge-icon .lantern { filter: drop-shadow(0 0 6px rgba(242, 165, 65, .7)); }
+.badge.locked .badge-icon { background: transparent; border: 1px dashed var(--line); }
+.badge.locked .badge-icon .lantern { filter: grayscale(1); opacity: .35; }
+.badge-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.badge-text .small { font-size: 13px; margin-top: 2px; }
+.badge.locked b { color: var(--muted); }
+.bar { display: block; height: 6px; border-radius: 3px; background: var(--line); margin-top: 6px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--gold); border-radius: 3px; }
+.badge-won { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-top: 10px; font-weight: 800; color: var(--gold); }
+.badge-won span { display: inline-flex; align-items: center; gap: 6px; }
+.badge-won .lantern { width: 22px; height: 22px; }

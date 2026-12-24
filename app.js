@@ -1,6 +1,7 @@
 'use strict';
 /* Glimmer: UI layer. Engine lives in puzzle.js (window.Glimmer). */
 const G = window.Glimmer;
+const Badges = window.GlimmerBadges;
 const $main = document.getElementById('view');
 const $title = document.getElementById('title');
 const $back = document.getElementById('backBtn');
@@ -10,7 +11,7 @@ let $view = $main; // the node the current screen renders into (set by the navig
 
 // ---------------- persistence (per device, always guarded) ----------------
 const KEY = 'glimmer-v1';
-const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true, theme: 'washi', colorblind: false }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false });
+const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true, theme: 'washi', colorblind: false }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false, badges: {} });
 function load() {
   const base = fresh();
   try {
@@ -18,7 +19,7 @@ function load() {
     if (!raw || typeof raw !== 'object') return base;
     const out = Object.assign(base, raw);
     // Reject wrong shapes instead of crashing on them.
-    for (const k of ['settings', 'daily', 'best', 'archive']) if (!out[k] || typeof out[k] !== 'object') out[k] = fresh()[k];
+    for (const k of ['settings', 'daily', 'best', 'archive', 'badges']) if (!out[k] || typeof out[k] !== 'object' || Array.isArray(out[k])) out[k] = fresh()[k];
     out.settings = Object.assign(fresh().settings, out.settings);
     if (typeof out.solved !== 'number') out.solved = 0;
     return out;
@@ -225,14 +226,19 @@ function homeScreen() {
   $view.append(btn(done ? t('shareToday') : t('playToday'), () => (done ? share(done) : startDaily()), 'primary'));
   const jl = Math.min((store.journey || 0) + 1, JOURNEY_LEN);
   $view.append(btn(`<b>${t('journey')}</b><div class="muted">${store.journey >= JOURNEY_LEN ? t('journeyAll') : t('journeyProgress', { k: jl, total: JOURNEY_LEN })}</div>`, () => go(journeyScreen, () => t('journey'))));
+  const lone = store.lone || 0;
+  $view.append(btn(`<b>${t('lonePack')}${lone ? '' : ` <span class="tag">${t('newTag')}</span>`}</b><div class="muted">${lone >= G.LONE_LEN ? t('loneAll') : lone ? t('journeyProgress', { k: lone + 1, total: G.LONE_LEN }) : t('loneTeaser')}</div>`, () => go(loneScreen, () => t('lonePack'))));
   const row0 = el('<div class="row"></div>');
   row0.append(btn(t('practice'), () => go(practiceScreen, () => t('practice'))));
   row0.append(btn(t('pastDailies'), () => go(archiveScreen, () => t('pastDailies'))));
   $view.append(row0);
   const row = el('<div class="row"></div>');
   row.append(btn(t('stats'), () => go(statsScreen, () => t('stats'))));
-  row.append(btn(t('settings'), () => go(settingsScreen, () => t('settings'))));
+  const earned = Object.keys(store.badges).length;
+  const unseen = earned > (store.badgesSeen || 0);
+  row.append(btn(`${t('badges')}${unseen ? ` <span class="tag">${t('newTag')}</span>` : ''}<div class="muted">${t('badgesCount', { k: earned, total: Badges.LIST.length })}</div>`, () => go(badgesScreen, () => t('badges'))));
   $view.append(row);
+  $view.append(btn(t('settings'), () => go(settingsScreen, () => t('settings'))));
   // First launch: offer the rules once per session, only if the player is still on home.
   if (!store.tutorialDone && !rulesOffered) {
     rulesOffered = true;
@@ -262,6 +268,34 @@ function startJourney(k, replace = false) {
   playScreenWhenReady(() => G.generate(L.n, L.seed, L.d), { mode: 'journey', level: k }, () => t('level', { k }), replace);
 }
 
+// ---------------- Lone Lanterns: 40 levels with a fourth rule (lanterns never touch) ----------------
+function loneScreen() {
+  const done = store.lone || 0;
+  $view.append(el(`<div class="card"><div class="eyebrow">${t('lonePack')}</div><h2>${t('journeyLit', { done, total: G.LONE_LEN })}</h2>
+    <div class="lone-rule">${loneDiagram()}<div>${t('loneRule')}</div></div>
+    <div class="muted">${t('loneIntro')}</div></div>`));
+  const grid = el('<div class="journey"></div>');
+  for (let k = 1; k <= G.LONE_LEN; k++) {
+    const state = k <= done ? 'lit' : k === done + 1 ? 'next' : 'locked';
+    const tile = el(`<button class="jl ${state}" aria-label="${t(state === 'lit' ? 'levelSolved' : state === 'locked' ? 'levelLocked' : 'level', { k })}">${state === 'lit' ? LANTERN : `<span>${k}</span>`}</button>`);
+    if (state !== 'locked') tile.onclick = () => startLone(k);
+    else tile.disabled = true;
+    grid.append(tile);
+  }
+  $view.append(grid);
+  setTimeout(() => { const nx = grid.querySelector('.next'); if (nx && grid.isConnected && done > 9) nx.scrollIntoView({ block: 'center' }); }, 50);
+}
+// A tiny 3x3 picture of rule 4: one lantern, its 8 neighbours dark.
+function loneDiagram() {
+  let cells = '';
+  for (let i = 0; i < 9; i++) cells += i === 4 ? `<i class="on">${LANTERN}</i>` : '<i><b class="dot"></b></i>';
+  return `<div class="mini" aria-hidden="true">${cells}</div>`;
+}
+function startLone(k, replace = false) {
+  const L = G.loneLevel(k);
+  playScreenWhenReady(() => G.generate(L.n, L.seed, L.d, L.variant), { mode: 'lone', level: k }, () => t('lonePack'), replace); // the level number is in the HUD (a longer title wraps)
+}
+
 // ---------------- Past dailies (last 30 days) ----------------
 function archiveScreen() {
   const today = G.dailyNumber();
@@ -278,7 +312,12 @@ function archiveScreen() {
 
 function practiceScreen() {
   const s = store.practice || (store.practice = { n: 6, d: 0 });
+  if (s.v !== 'lone') s.v = 'classic';
   const card = el('<div class="card"></div>');
+  card.append(el(`<div class="eyebrow">${t('rules')}</div>`));
+  const rules = el('<div class="seg"></div>');
+  [['classic', t('rulesClassic')], ['lone', t('lonePack')]].forEach(([v, name]) => { const b = el(`<button class="${s.v === v ? 'on' : ''}" aria-pressed="${s.v === v}">${name}</button>`); b.onclick = () => { s.v = v; save(); show(); }; rules.append(b); });
+  card.append(rules);
   card.append(el(`<div class="eyebrow">${t('size')}</div>`));
   const sizes = el('<div class="seg"></div>');
   [5, 6, 7, 8].forEach((n) => { const b = el(`<button class="${s.n === n ? 'on' : ''}" aria-pressed="${s.n === n}">${n}×${n}</button>`); b.onclick = () => { s.n = n; save(); show(); }; sizes.append(b); });
@@ -287,16 +326,19 @@ function practiceScreen() {
   const lv = el('<div class="seg"></div>');
   t('levels').forEach((name, d) => { const b = el(`<button class="${s.d === d ? 'on' : ''}" aria-pressed="${s.d === d}">${name}</button>`); b.onclick = () => { s.d = d; save(); show(); }; lv.append(b); });
   card.append(lv);
-  const best = store.best[`${s.n}-${s.d}`];
-  card.append(el(`<div class="muted">${best ? t('bestTime', { time: fmt(best) }) : t('noBest')} ${t('levelInfo')[s.d]}</div>`));
+  const best = store.best[bestKey(s.n, s.d, s.v)];
+  card.append(el(`<div class="muted">${best ? t('bestTime', { time: fmt(best) }) : t('noBest')} ${t('levelInfo')[s.d]}${s.v === 'lone' ? ` ${t('loneRuleShort')}` : ''}</div>`));
   $view.append(card);
   $view.append(btn(t('newPuzzle'), () => startPractice(false), 'primary'));
 }
 function startPractice(replace) {
   const s = store.practice;
   const seed = (Math.random() * 2 ** 31) >>> 0;
-  playScreenWhenReady(() => G.generate(s.n, seed, s.d), { mode: 'practice' }, () => `${s.n}×${s.n} ${levelName(s.d)}`, replace);
+  const v = s.v === 'lone' ? 'lone' : 'classic';
+  playScreenWhenReady(() => G.generate(s.n, seed, s.d, v), { mode: 'practice' }, () => `${s.n}×${s.n} ${levelName(s.d)}`, replace);
 }
+// Practice best times: classic keys stay "6-1" (as released), Lone Lanterns ones get an "L" prefix.
+const bestKey = (n, d, v) => `${v === 'lone' ? 'L' : ''}${n}-${d}`;
 
 function rulesScreen() {
   $view.append(el(`<div class="card rules">
@@ -328,9 +370,40 @@ function statsScreen() {
   const bests = Object.entries(store.best).sort();
   if (bests.length) {
     const c = el(`<div class="card"><h2>${t('bestPractice')}</h2></div>`);
-    for (const [k, secs] of bests) { const [n, d] = k.split('-'); c.append(el(`<div class="kv"><span>${n}×${n} ${levelName(d)}</span><b>${fmt(secs)}</b></div>`)); }
+    for (const [k, secs] of bests) {
+      const lone = k[0] === 'L'; const [n, d] = k.replace(/^L/, '').split('-');
+      c.append(el(`<div class="kv"><span>${lone ? `${t('loneShort')} ` : ''}${n}×${n} ${levelName(d)}</span><b>${fmt(secs)}</b></div>`));
+    }
     $view.append(c);
   }
+}
+
+// ---------------- Badges ----------------
+// Progress lives in badges.js (no DOM); this screen only draws it.
+const badgeCtx = () => ({ streak: currentStreak() });
+function checkBadges() { return Badges.update(store, badgeCtx(), todayKey()); }
+function badgeDate(key) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || '');
+  return m ? t('date', { d: new Date(+m[1], +m[2] - 1, +m[3], 12) }) : '';
+}
+function badgesScreen() {
+  const list = Badges.evaluate(store, badgeCtx());
+  const earned = list.filter((b) => b.earned).length;
+  store.badgesSeen = Object.keys(store.badges).length; save();
+  $view.append(el(`<div class="card"><div class="eyebrow">${t('badges')}</div><h2>${t('badgesCount', { k: earned, total: list.length })}</h2>
+    <div class="muted">${t('badgesIntro')}</div></div>`));
+  const grid = el('<div class="badges"></div>');
+  for (const b of list) {
+    const pct = Math.round((100 * b.have) / b.need);
+    const status = b.earned ? (b.date ? t('badgeEarnedOn', { date: badgeDate(b.date) }) : '') : b.need > 1 ? `${b.have} / ${b.need}` : t('badgeLocked');
+    grid.append(el(`<div class="badge ${b.earned ? 'earned' : 'locked'}">
+      <div class="badge-icon" aria-hidden="true">${LANTERN}</div>
+      <div class="badge-text"><b>${t(`badge.${b.id}`)}</b><span class="muted">${t(`badgeDesc.${b.id}`)}</span>
+      ${!b.earned && b.need > 1 ? `<span class="bar"><i style="width:${pct}%"></i></span>` : ''}
+      <span class="muted small">${status}</span></div>
+    </div>`));
+  }
+  $view.append(grid);
 }
 
 function settingsScreen() {
@@ -366,6 +439,9 @@ function settingsScreen() {
   opt('autoDots', t('dots'), t('dotsHint'));
   opt('colorblind', t('colorblind'), t('colorblindHint'), applyA11y);
   $view.append(c);
+  if (Ads.available && Ads.privacyOptionsRequired && Ads.privacyOptionsRequired()) {
+    $view.append(btn(t('adPrivacy'), async () => { try { await Ads.privacyOptions(); } catch { /* form unavailable */ } }));
+  }
   $view.append(btn(t('replayGuided'), startTutorial));
   const foot = el(`<p class="muted center">${t('footer')} <a href="privacy.html" class="link">${t('privacy')}</a></p>`);
   // Open the policy inside the app: leaving the page would break Back (and a standalone PWA has no address bar).
@@ -420,6 +496,8 @@ function playScreenWhenReady(make, meta, title, replace = false) {
 function playScreen(p, meta) {
   const root = $view; const entry = current;
   const { n, clues } = p;
+  const variant = p.variant === 'lone' ? 'lone' : 'classic';
+  const lone = variant === 'lone';
   const sig = clues.join(',');
   // cell marks: 0 empty, 1 lantern, 2 dark mark
   const ip = store.inProgress;
@@ -428,9 +506,10 @@ function playScreen(p, meta) {
   let seconds = saved ? saved.seconds : 0; let hints = saved ? saved.hints : 0;
   const undo = [];
   let solved = false; let tutorialStep = null; let version = 0; let lastHintAt = -1;
+  let hintOn = false; let feedbackOn = false; // a hint is on screen / the "not solved yet" note is on screen
   const tut = meta.mode === 'tutorial';
 
-  const hudLabel = meta.mode === 'daily' || meta.mode === 'archive' ? t('hudDaily') : tut ? t('hudGuided') : meta.mode === 'journey' ? t('hudLevel', { k: meta.level, lvl: levelName(p.difficulty) }) : levelName(p.difficulty);
+  const hudLabel = meta.mode === 'daily' || meta.mode === 'archive' ? t('hudDaily') : tut ? t('hudGuided') : meta.mode === 'journey' || meta.mode === 'lone' ? t('hudLevel', { k: meta.level, lvl: levelName(p.difficulty) }) : `${lone ? `${t('loneShort')} · ` : ''}${levelName(p.difficulty)}`;
   const hud = el(`<div class="hud"><span>${hudLabel} · ${n}×${n}</span><span class="clock">${tut ? '' : fmt(seconds)}</span></div>`);
   const clock = hud.querySelector('.clock');
   const board = el(`<div class="board n${n}" role="grid" aria-label="${t('boardLabel')}" style="grid-template-columns:repeat(${n},1fr);grid-template-rows:repeat(${n},1fr)"></div>`);
@@ -456,7 +535,8 @@ function playScreen(p, meta) {
   const tools = el('<div class="tools"></div>');
   const bUndo = btn(t('undo'), () => { if (undo.length && !solved) { const [i, v] = undo.pop(); marks[i] = v; version++; render(); persist(); } });
   const bHint = btn(t('hint'), () => hint());
-  const bReset = btn(t('restart'), () => { if (!solved && confirm(t('confirmClear'))) { marks.fill(0); undo.length = 0; version++; render(); persist(); } });
+  const bReset = btn(t('restart'), () => { if (!solved && confirm(t('confirmClear'))) { marks.fill(0); undo.length = 0; version++; clearHint(); render(); persist(); } });
+  bHint.setAttribute('aria-pressed', 'false');
   if (tut) tools.append(bHint); else tools.append(bUndo, bHint, bReset);
   root.append(hud, board, msg, tools);
 
@@ -487,6 +567,8 @@ function playScreen(p, meta) {
     if (solved) return;
     if (tutorialStep && !tutorialStep.cells.includes(i)) { buzz(30); flash(tutorialStep.cells); return; }
     if (!tutorialStep) cells[i].classList.remove('target');
+    // The hint is done once every glowing cell has been acted on (or it had none): clear it.
+    if (hintOn && !cells.some((x) => x.classList.contains('target'))) clearHint();
     // Guided puzzle: one tap marks all the dark cells of the current step at once.
     if (tutorialStep && tutorialStep.set === G.EMPTY) {
       tutorialStep.cells.slice().forEach((j) => { marks[j] = 2; });
@@ -506,7 +588,7 @@ function playScreen(p, meta) {
 
   function render() {
     const lan = []; for (let i = 0; i < n * n; i++) if (marks[i] === 1) lan.push({ r: Math.floor(i / n), c: i % n });
-    const res = G.check(n, clues, lan);
+    const res = G.check(n, clues, lan, variant);
     const rowHas = new Array(n).fill(false), colHas = new Array(n).fill(false);
     lan.forEach(({ r, c }) => { rowHas[r] = true; colHas[c] = true; });
     const warm = new Set();
@@ -524,7 +606,7 @@ function playScreen(p, meta) {
         continue;
       }
       c.classList.toggle('lit', marks[i] === 1);
-      const auto = store.settings.autoDots && marks[i] === 0 && (rowHas[r] || colHas[col]);
+      const auto = store.settings.autoDots && marks[i] === 0 && (rowHas[r] || colHas[col] || (lone && warm.has(i)));
       const want = marks[i] === 1 ? 'L' : solved ? '' : marks[i] === 2 ? 'D' : auto ? 'F' : '';
       if (c.dataset.v !== want) { // only touch the DOM when the cell really changes (keeps animations smooth)
         c.dataset.v = want;
@@ -532,7 +614,34 @@ function playScreen(p, meta) {
       }
       c.setAttribute('aria-label', t('cellState', { r: r + 1, c: col + 1, state: t(marks[i] === 1 ? 'stLantern' : marks[i] === 2 ? 'stDark' : 'stEmpty') }));
     }
+    if (!solved && !tut) notSolvedYet(res, lan, rowHas, colHas);
     if (res.solved && !solved) win();
+  }
+
+  // The board can look finished (every number glows, nothing is red) and still not be solved:
+  // a lantern is missing from a row and a column that no number touches. Say what is left
+  // instead of staying silent. With all n lanterns placed, point at the numbers still short.
+  function notSolvedYet(res, lan, rowHas, colHas) {
+    let text = '';
+    if (!res.solved && !res.errors.size && lan.length >= Math.ceil(n / 2)) {
+      const short = [];
+      for (let i = 0; i < n * n; i++) {
+        if (clues[i] < 0) continue;
+        const r = Math.floor(i / n), c = i % n;
+        const k = lan.filter((l) => Math.abs(l.r - r) <= 1 && Math.abs(l.c - c) <= 1).length;
+        if (k < clues[i]) short.push(i);
+      }
+      if (!short.length && lan.length < n) {
+        const rows = [...Array(n).keys()].filter((r) => !rowHas[r]).map((r) => r + 1);
+        const cols = [...Array(n).keys()].filter((c) => !colHas[c]).map((c) => c + 1);
+        text = t('missingLines', { k: rows.length, r: rows.join(', '), c: cols.join(', ') });
+      } else if (lan.length === n && short.length) {
+        short.forEach((i) => cells[i].classList.add('err'));
+        text = t('numbersShort', { k: short.length });
+      }
+    }
+    if (text) { if (hintOn) clearHint(); coach(text); feedbackOn = true; }
+    else if (feedbackOn) { msg.hidden = true; feedbackOn = false; }
   }
 
   function flash(idxs, cls = 'pulse') {
@@ -550,13 +659,14 @@ function playScreen(p, meta) {
     }
     return st;
   }
-  // Next deduction worth showing: "row/column already done" steps are obvious from the
-  // helper dots, so apply them silently and move on to the first interesting one.
+  // Next deduction worth showing: "row/column already done" steps (and in Lone Lanterns the
+  // dark ring around a lantern) are obvious from the helper dots, so apply them silently and
+  // move on to the first interesting one.
   function nextUseful(level) {
     const st = engineState();
     for (let k = 0; k < n * n; k++) {
-      const d = G.nextDeduction(n, clues, st, level);
-      if (!d || d.rule !== 'line-done') return d;
+      const d = G.nextDeduction(n, clues, st, level, variant);
+      if (!d || (d.rule !== 'line-done' && d.rule !== 'lone-space')) return d;
       d.cells.forEach((i) => { st[i] = d.set; });
     }
     return null;
@@ -576,11 +686,19 @@ function playScreen(p, meta) {
     focus.forEach((i) => { if (!targets.includes(i)) cells[i].classList.add('reason'); });
     targets.forEach((i) => cells[i].classList.add('target'));
   }
+  // Hint is a toggle: pressing it while a hint is on screen hides it again (free).
+  function setHintOn() { if (tut) return; hintOn = true; feedbackOn = false; bHint.classList.add('on'); bHint.setAttribute('aria-pressed', 'true'); }
+  function clearHint() {
+    if (tut) return;
+    if (hintOn) { markTargets([], []); msg.hidden = true; }
+    hintOn = false; bHint.classList.remove('on'); bHint.setAttribute('aria-pressed', 'false');
+  }
   let lastHint = null;
   async function hint() {
     if (solved) return;
+    if (hintOn) { clearHint(); return; }
     // Pressing Hint again without changing the board just shows the same hint: no charge.
-    if (lastHintAt === version && lastHint) { lastHint(); return; }
+    if (lastHintAt === version && lastHint) { lastHint(); setHintOn(); return; }
     if (Ads.available && !tut && hints >= FREE_HINTS) {
       if (!confirm(t('confirmVideo'))) return;
       if (!(await Ads.rewarded())) { toast(t('noVideo')); return; }
@@ -591,14 +709,14 @@ function playScreen(p, meta) {
       showIt = () => { flash(wrong, 'pulse-bad'); coach(t('wrongMarks', { k: wrong.length })); };
     } else {
       const d = nextUseful(2);
-      if (!d) { coach(t('onTrack')); return; }
+      if (!d) { coach(t('onTrack')); setHintOn(); return; }
       showIt = () => {
         markTargets(d.set === G.LANTERN ? d.cells.slice(0, 1) : d.cells, d.focus);
         coach(explain(d) + t(d.set === G.LANTERN ? 'hintLight' : d.cells.length > 1 ? 'hintDark' : 'hintDarkOne'));
       };
     }
     if (!tut) hints++;
-    lastHintAt = version; lastHint = showIt; showIt(); persist();
+    lastHintAt = version; lastHint = showIt; showIt(); setHintOn(); persist();
   }
   function coach(text) { msg.hidden = false; msg.textContent = text; }
   // The engine reports which rule fired and its numbers; the wording comes from i18n.js.
@@ -628,15 +746,18 @@ function playScreen(p, meta) {
       store.daily[meta.num] = result; store.inProgress = null;
       store.maxStreak = Math.max(store.maxStreak || 0, currentStreak());
     } else if (meta.mode === 'practice') {
-      const k = `${n}-${p.difficulty}`;
+      const k = bestKey(n, p.difficulty, variant);
       if (!hints && (!store.best[k] || seconds < store.best[k])) store.best[k] = seconds;
     } else if (tut) { store.tutorialDone = true; }
     else if (meta.mode === 'journey') { store.journey = Math.max(store.journey || 0, meta.level); }
+    else if (meta.mode === 'lone') { store.lone = Math.max(store.lone || 0, meta.level); }
     else if (meta.mode === 'archive') {
       const prev = store.archive[meta.num];
       if (!prev || seconds < prev.time) store.archive[meta.num] = { time: seconds, hints };
     }
+    const newBadges = tut ? [] : checkBadges();
     save();
+    if (newBadges.length) toast(newBadges.length === 1 ? t('badgeNew', { name: t(`badge.${newBadges[0]}`) }) : t('badgesNew', { k: newBadges.length }), 2600);
     // light the lanterns one after another, then show the result card (only if still on this board)
     const lit = cells.filter((c) => c.classList.contains('lit'));
     lit.forEach((c, k) => setTimeout(() => c.classList.add('bloom'), 120 * k));
@@ -649,6 +770,9 @@ function playScreen(p, meta) {
         <div class="big">${tut ? t('wellDone') : fmt(seconds)}</div>
         <div class="muted">${tut ? t('tutDone') : `${hints ? t('hintsN', { k: hints }) : t('noHints')}${meta.mode === 'daily' ? ` · ${FLAME}${t('streakN', { k: currentStreak() })}` : ''}`}</div>
       </div>`);
+      if (newBadges.length) {
+        card.append(el(`<div class="badge-won">${newBadges.map((id) => `<span>${LANTERN}${t('badgeNew', { name: t(`badge.${id}`) })}</span>`).join('')}</div>`));
+      }
       root.append(card);
       if (meta.mode === 'daily') root.append(btn(t('shareResult'), () => share(result), 'primary'));
       if (meta.mode === 'practice') root.append(btn(t('nextPuzzle'), async () => {
@@ -661,12 +785,18 @@ function playScreen(p, meta) {
         if (Ads.available && meta.level % 4 === 0) await Ads.interstitial();
         startJourney(meta.level + 1, true);
       }, 'primary'));
+      if (meta.mode === 'lone' && meta.level < G.LONE_LEN) root.append(btn(t('loneLevel', { k: meta.level + 1 }), async () => {
+        if (Ads.available && meta.level % 4 === 0) await Ads.interstitial();
+        startLone(meta.level + 1, true);
+      }, 'primary'));
       root.append(btn(t('home'), home));
       card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 120 * lit.length + 400);
   }
 
   render();
+  // Lone Lanterns: until the player has solved one, open every board with rule 4 in words.
+  if (lone && !(store.lone > 0) && !Object.keys(store.best).some((k) => k[0] === 'L')) coach(t('loneCoach'));
   if (tut) {
     coach(t('tutIntro'));
     setTimeout(() => { if (board.isConnected && !tutorialStep) tutorialAdvance(); }, 1400);
@@ -683,6 +813,8 @@ function share(r) {
 }
 
 // ---------------- boot ----------------
+// Badges already earned before this update are recorded at once (quietly, the home tag shows them).
+if (checkBadges().length) save();
 applyTheme();
 applyA11y();
 applyStaticTexts();
