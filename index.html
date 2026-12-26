@@ -13,6 +13,16 @@
   <script>try { if ((JSON.parse(localStorage.getItem("glimmer-v1")) || {}).settings.theme === "night") { document.getElementById("themeCss").href = "style-night.css"; document.querySelector('meta[name="theme-color"]').content = "#0f0d24"; } } catch (e) {}</script>
 </head>
 <body>
+  <!-- ZoeGaming studio intro (v4): Android app only (window.androidBridge is injected by Capacitor before page scripts), cold start only -->
+  <script src="intro/zoegaming-intro.js"></script>
+  <script>
+    if (window.androidBridge && window.ZoeIntro) ZoeIntro.play({
+      theme: 'persimmon',
+      sound: (function () { try { var s = JSON.parse(localStorage.getItem('glimmer-v1')); return !(s && s.settings && s.settings.sound === false); } catch (e) { return true; } })(),
+      startColor: '#0f0d24',   // = capacitor.config.json android.backgroundColor
+      volume: 0.7
+    });
+  </script>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
     <defs>
       <radialGradient id="lg" cx="50%" cy="55%" r="55%"><stop id="lg0" offset="0" stop-color="#ffe9b0"/><stop id="lg1" offset=".32" stop-color="#f2a541"/><stop id="lg2" offset=".72" stop-color="#c8553d"/><stop id="lg3" offset="1" stop-color="#8f2f1f"/></radialGradient>
@@ -28,6 +38,7 @@
   <script src="i18n.js"></script>
   <script src="puzzle.js"></script>
   <script src="badges.js"></script>
+  <script src="hints.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

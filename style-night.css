@@ -184,3 +184,16 @@ body.cblind .cell.num.done::after { content: "\2713"; position: absolute; top: 0
 .badge-won { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-top: 10px; font-weight: 800; color: var(--gold); }
 .badge-won span { display: inline-flex; align-items: center; gap: 6px; }
 .badge-won .lantern { width: 22px; height: 22px; }
+
+/* Rewarded offer (Android build): the ad icon, the Hint button tag, the offer card, the stuck nudge */
+.adi { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right: .35em; flex: none; }
+.adplay { display: inline-flex; align-items: center; justify-content: center; }
+.tools .btn .tag { display: inline-flex; align-items: center; margin-left: .4em; padding: 1px 7px; border-radius: 999px; font-size: 12.5px; font-weight: 800; background: var(--gold-soft); color: var(--gold); }
+.tools .btn .tag .adi { margin-right: .2em; width: 1.05em; height: 1.05em; }
+.offer { margin-top: 12px; }
+.offer-row { display: flex; gap: 8px; margin-top: 10px; }
+.offer-row .btn { margin: 0; padding: 12px 8px; }
+.offer-row .btn.primary { flex: 1.6; }
+.offer-row .btn:not(.primary) { flex: 1; }
+.tools .btn.nudge { animation: pulse 1.1s ease-in-out 3; }
+@media (prefers-reduced-motion: reduce) { .tools .btn.nudge { animation: none; box-shadow: 0 0 0 3px var(--gold); } }

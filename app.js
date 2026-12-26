@@ -2,6 +2,7 @@
 /* Glimmer: UI layer. Engine lives in puzzle.js (window.Glimmer). */
 const G = window.Glimmer;
 const Badges = window.GlimmerBadges;
+const Hints = window.GlimmerHints;
 const $main = document.getElementById('view');
 const $title = document.getElementById('title');
 const $back = document.getElementById('backBtn');
@@ -11,7 +12,7 @@ let $view = $main; // the node the current screen renders into (set by the navig
 
 // ---------------- persistence (per device, always guarded) ----------------
 const KEY = 'glimmer-v1';
-const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true, theme: 'washi', colorblind: false }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false, badges: {} });
+const fresh = () => ({ settings: { sound: true, haptics: true, autoDots: true, theme: 'washi', colorblind: false }, daily: {}, best: {}, archive: {}, solved: 0, tutorialDone: false, badges: {}, hintBank: 0 });
 function load() {
   const base = fresh();
   try {
@@ -22,6 +23,7 @@ function load() {
     for (const k of ['settings', 'daily', 'best', 'archive', 'badges']) if (!out[k] || typeof out[k] !== 'object' || Array.isArray(out[k])) out[k] = fresh()[k];
     out.settings = Object.assign(fresh().settings, out.settings);
     if (typeof out.solved !== 'number') out.solved = 0;
+    if (typeof out.hintBank !== 'number' || !(out.hintBank >= 0) || !isFinite(out.hintBank)) out.hintBank = 0;
     return out;
   } catch { return base; }
 }
@@ -57,8 +59,20 @@ function dailyDate(num) {
 // The web build has no ads: every call succeeds at once. The Android wrapper replaces
 // window.GlimmerAds with a real AdMob bridge (rewarded = extra hints, interstitial =
 // only at natural breaks between puzzles). Gameplay never depends on it.
-const Ads = window.GlimmerAds || { available: false, rewarded: async () => true, interstitial: async () => {} };
-const FREE_HINTS = 1;
+// Requests are lazy: app.js calls Ads.warm(kind) only when an ad could really be shown soon
+// (the next hint costs an ad, a past daily is one tap away, the coming break has an interstitial).
+const Ads = Object.assign({ available: false, rewarded: async () => true, interstitial: async () => {}, warm: () => {}, isReady: () => false, setMuted: () => {} }, window.GlimmerAds || {});
+const warmAd = (kind) => { if (Ads.available) try { Ads.warm(kind); } catch { /* ignore */ } };
+const syncAdMute = () => { if (Ads.available) try { Ads.setMuted(!store.settings.sound); } catch { /* ignore */ } };
+// Small "this plays an ad" mark (a play button in a screen) for every button that starts a video.
+const AD_ICON = '<svg class="adi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2" y="5" width="20" height="14" rx="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 9.2v5.6l4.8-2.8z" fill="currentColor"/></svg>';
+// The interstitial schedule (unchanged): after every 3rd practice solve, after every 4th Journey / Lone level.
+function breakHasAd(meta) {
+  if (meta.mode === 'practice') return ((store.practiceSolves || 0) + 1) % 3 === 0;
+  if (meta.mode === 'journey') return meta.level % 4 === 0 && meta.level < JOURNEY_LEN;
+  if (meta.mode === 'lone') return meta.level % 4 === 0 && meta.level < G.LONE_LEN;
+  return false;
+}
 
 // ---------------- sound + haptics (WebAudio, no files) ----------------
 let actx = null;
@@ -300,14 +314,18 @@ function startLone(k, replace = false) {
 function archiveScreen() {
   const today = G.dailyNumber();
   if (today <= 1) { $view.append(el(`<div class="card muted">${t('archiveEmpty')}</div>`)); return; }
-  $view.append(el(`<div class="card muted">${t('archiveIntro')}</div>`));
+  $view.append(el(`<div class="card muted">${t('archiveIntro')}${Ads.available ? ` ${t('archiveAdNote')}` : ''}</div>`));
+  let locked = 0;
   for (let num = today - 1; num >= Math.max(1, today - 30); num--) {
     const res = store.daily[num] || store.archive[num];
-    $view.append(btn(`<span class="kv"><span class="arch"><span>Glimmer #${num}</span><span class="muted small">${t('date', { d: dailyDate(num) })}</span></span><b>${res ? fmt(res.time) : t('play')}</b></span>`, async () => {
+    if (!res) locked++;
+    const play = Ads.available && !res ? `<span class="adplay">${AD_ICON}${t('play')}</span>` : t('play');
+    $view.append(btn(`<span class="kv"><span class="arch"><span>Glimmer #${num}</span><span class="muted small">${t('date', { d: dailyDate(num) })}</span></span><b>${res ? fmt(res.time) : play}</b></span>`, async () => {
       if (!res && Ads.available && !(await Ads.rewarded())) { toast(t('noVideo')); return; }
       playScreenWhenReady(() => G.daily(num), { mode: 'archive', num }, () => t('dailyNum', { num }));
     }));
   }
+  if (locked) warmAd('rewarded'); // an unplayed past daily is one tap away
 }
 
 function practiceScreen() {
@@ -434,7 +452,7 @@ function settingsScreen() {
   });
   tc.append(tseg);
   $view.append(tc);
-  opt('sound', t('sound'), t('soundHint'));
+  opt('sound', t('sound'), t('soundHint'), syncAdMute);
   opt('haptics', t('vibration'), t('vibrationHint'));
   opt('autoDots', t('dots'), t('dotsHint'));
   opt('colorblind', t('colorblind'), t('colorblindHint'), applyA11y);
@@ -508,6 +526,8 @@ function playScreen(p, meta) {
   let solved = false; let tutorialStep = null; let version = 0; let lastHintAt = -1;
   let hintOn = false; let feedbackOn = false; // a hint is on screen / the "not solved yet" note is on screen
   const tut = meta.mode === 'tutorial';
+  const stuck = Hints.createStuck(seconds); let prevErrors = -1; // gentle help offer when the player is stuck
+  let offerEl = null; let watching = false;
 
   const hudLabel = meta.mode === 'daily' || meta.mode === 'archive' ? t('hudDaily') : tut ? t('hudGuided') : meta.mode === 'journey' || meta.mode === 'lone' ? t('hudLevel', { k: meta.level, lvl: levelName(p.difficulty) }) : `${lone ? `${t('loneShort')} · ` : ''}${levelName(p.difficulty)}`;
   const hud = el(`<div class="hud"><span>${hudLabel} · ${n}×${n}</span><span class="clock">${tut ? '' : fmt(seconds)}</span></div>`);
@@ -539,11 +559,14 @@ function playScreen(p, meta) {
   bHint.setAttribute('aria-pressed', 'false');
   if (tut) tools.append(bHint); else tools.append(bUndo, bHint, bReset);
   root.append(hud, board, msg, tools);
+  updateHintBtn();
+  if (!tut && breakHasAd(meta)) warmAd('interstitial'); // this puzzle ends at a break with an ad: load it now, not at the break
 
   const timer = setInterval(() => {
     if (solved || document.hidden || tut || root.hidden) return;
     seconds++; clock.textContent = fmt(seconds);
     if (seconds % 5 === 0) persist();
+    checkStuck();
   }, 1000);
   entry.cleanup = () => { clearInterval(timer); persist(); };
   entry.persist = persist;
@@ -614,7 +637,7 @@ function playScreen(p, meta) {
       }
       c.setAttribute('aria-label', t('cellState', { r: r + 1, c: col + 1, state: t(marks[i] === 1 ? 'stLantern' : marks[i] === 2 ? 'stDark' : 'stEmpty') }));
     }
-    if (!solved && !tut) notSolvedYet(res, lan, rowHas, colHas);
+    if (!solved && !tut) { notSolvedYet(res, lan, rowHas, colHas); trackProgress(res); }
     if (res.solved && !solved) win();
   }
 
@@ -694,29 +717,96 @@ function playScreen(p, meta) {
     hintOn = false; bHint.classList.remove('on'); bHint.setAttribute('aria-pressed', 'false');
   }
   let lastHint = null;
+  function hintCost() { return Hints.nextHintCost({ used: hints, bank: store.hintBank, ads: Ads.available, tutorial: tut }); }
+  // What a hint would show now, or null when there is nothing to point at (the player is on track).
+  function nextHintAction() {
+    const wrong = wrongMarks();
+    if (wrong.length) return () => { flash(wrong, 'pulse-bad'); coach(t('wrongMarks', { k: wrong.length })); };
+    const d = nextUseful(2);
+    if (!d) return null;
+    return () => {
+      markTargets(d.set === G.LANTERN ? d.cells.slice(0, 1) : d.cells, d.focus);
+      coach(explain(d) + t(d.set === G.LANTERN ? 'hintLight' : d.cells.length > 1 ? 'hintDark' : 'hintDarkOne'));
+    };
+  }
   async function hint() {
     if (solved) return;
     if (hintOn) { clearHint(); return; }
     // Pressing Hint again without changing the board just shows the same hint: no charge.
     if (lastHintAt === version && lastHint) { lastHint(); setHintOn(); return; }
-    if (Ads.available && !tut && hints >= FREE_HINTS) {
-      if (!confirm(t('confirmVideo'))) return;
-      if (!(await Ads.rewarded())) { toast(t('noVideo')); return; }
-    }
-    const wrong = wrongMarks();
-    let showIt;
-    if (wrong.length) {
-      showIt = () => { flash(wrong, 'pulse-bad'); coach(t('wrongMarks', { k: wrong.length })); };
-    } else {
-      const d = nextUseful(2);
-      if (!d) { coach(t('onTrack')); setHintOn(); return; }
-      showIt = () => {
-        markTargets(d.set === G.LANTERN ? d.cells.slice(0, 1) : d.cells, d.focus);
-        coach(explain(d) + t(d.set === G.LANTERN ? 'hintLight' : d.cells.length > 1 ? 'hintDark' : 'hintDarkOne'));
-      };
-    }
+    const showIt = nextHintAction();
+    if (!showIt) { coach(t('onTrack')); setHintOn(); return; } // nothing to show: never charged
+    const cost = hintCost();
+    if (cost === 'ad') { showOffer(false); return; } // the player chooses: watch an ad or not
+    if (cost === 'bank') { store.hintBank = Math.max(0, store.hintBank - 1); save(); }
+    giveHint(showIt);
+  }
+  function giveHint(showIt) {
+    closeOffer();
     if (!tut) hints++;
-    lastHintAt = version; lastHint = showIt; showIt(); setHintOn(); persist();
+    lastHintAt = version; lastHint = showIt; showIt(); setHintOn(); persist(); updateHintBtn();
+  }
+  // Hint button: a small tag says what the next press costs (saved hints, or an ad for +2).
+  function updateHintBtn() {
+    if (tut) return;
+    const cost = hintCost(); const bank = store.hintBank || 0; const k = Hints.AD_REWARD;
+    const tag = cost === 'ad' ? `<span class="tag ad">${AD_ICON}+${k}</span>` : Ads.available && bank > 0 ? `<span class="tag">${bank}</span>` : '';
+    bHint.innerHTML = `${t('hint')}${tag}`;
+    bHint.setAttribute('aria-label', cost === 'ad' ? t('hintAdAria', { k }) : Ads.available && bank > 0 ? t('hintBankAria', { k: bank }) : t('hint'));
+    if (cost === 'ad') warmAd('rewarded'); // the next press offers a video: have one ready
+  }
+  // Rewarded offer: a card under the tools, never a video by itself. "Not now" closes it for this puzzle.
+  function showOffer(fromStuck) {
+    if (offerEl || solved) return;
+    const k = Hints.AD_REWARD;
+    offerEl = el(`<div class="card offer" role="group" aria-label="${t('adWatch', { k })}">
+      <div class="eyebrow">${fromStuck ? t('adOfferStuck') : t('adOfferUsed')}</div>
+      <div>${t('adOfferText', { k })}</div>
+    </div>`);
+    const row = el('<div class="offer-row"></div>');
+    row.append(btn(`<span class="adplay">${AD_ICON}${t('adWatch', { k })}</span>`, watchAd, 'primary'), btn(t('notNow'), () => { closeOffer(); stuck.dismiss(); }));
+    offerEl.append(row);
+    tools.after(offerEl);
+    warmAd('rewarded');
+  }
+  function closeOffer() { if (offerEl) offerEl.remove(); offerEl = null; }
+  async function watchAd() {
+    if (watching) return;
+    watching = true;
+    let ok = false;
+    try { ok = await Ads.rewarded(); } finally { watching = false; }
+    if (!ok) { toast(t('noVideo')); return; }
+    store.hintBank = (store.hintBank || 0) + Hints.AD_REWARD; save();
+    toast(t('adReward', { k: Hints.AD_REWARD }));
+    closeOffer();
+    if (!board.isConnected || solved) return;
+    // The player watched for help: show it at once (one of the new hints).
+    const showIt = lastHintAt === version ? null : nextHintAction();
+    if (showIt && !hintOn) { store.hintBank--; save(); giveHint(showIt); } else updateHintBtn();
+  }
+  // Stuck detection: progress = more cells marked in agreement with the solution; a mistake = a new rule error.
+  function trackProgress(res) {
+    let correct = 0;
+    for (let i = 0; i < n * n; i++) {
+      if (clues[i] >= 0) continue;
+      const isSol = p.solution[Math.floor(i / n)] === i % n;
+      if ((marks[i] === 1 && isSol) || (marks[i] === 2 && !isSol)) correct++;
+    }
+    stuck.progress(correct, seconds);
+    if (prevErrors >= 0 && res.errors.size > prevErrors) stuck.mistake();
+    prevErrors = res.errors.size;
+  }
+  function checkStuck() {
+    if (tut || solved || hintOn || offerEl || watching || !stuck.isStuck(seconds)) return;
+    if (!nextHintAction()) return; // nothing a hint could show
+    if (hintCost() === 'ad') {
+      if (!Ads.isReady('rewarded')) { warmAd('rewarded'); return; } // offer only a video that can play now
+      stuck.offered(seconds); showOffer(true);
+    } else {
+      stuck.offered(seconds);
+      bHint.classList.remove('nudge'); void bHint.offsetWidth; bHint.classList.add('nudge');
+      toast(t('stuckHint'), 2600);
+    }
   }
   function coach(text) { msg.hidden = false; msg.textContent = text; }
   // The engine reports which rule fired and its numbers; the wording comes from i18n.js.
@@ -734,7 +824,7 @@ function playScreen(p, meta) {
   }
 
   function win() {
-    solved = true; clearInterval(timer);
+    solved = true; clearInterval(timer); closeOffer();
     markTargets([], []); msg.hidden = true;
     board.classList.add('solved');
     cells.forEach((c, i) => { if (clues[i] < 0 && marks[i] !== 1) { c.innerHTML = ''; c.dataset.v = ''; } });
@@ -818,6 +908,7 @@ if (checkBadges().length) save();
 applyTheme();
 applyA11y();
 applyStaticTexts();
+syncAdMute(); // video ads follow the game's sound setting
 history.replaceState({ d: 0 }, '');
 stack = [makeEntry(homeScreen, 'Glimmer')];
 show();
