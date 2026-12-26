@@ -1,6 +1,6 @@
 // Offline support. Bump VERSION on every release.
 // Network first (players get updates on the next launch), cache as the offline fallback.
-const VERSION = 'glimmer-11';
+const VERSION = 'glimmer-12';
 const FILES = ['./', 'index.html', 'intro/zoegaming-intro.js', 'style.css', 'style-night.css', 'i18n.js', 'puzzle.js', 'badges.js', 'hints.js', 'app.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'privacy.html'];
 
 self.addEventListener('install', (e) => {

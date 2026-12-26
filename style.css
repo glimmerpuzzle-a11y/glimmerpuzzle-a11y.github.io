@@ -45,8 +45,10 @@ main { max-width: 520px; margin: 0 auto; padding: 6px 12px calc(28px + env(safe-
 .btn:active { transform: scale(.985); }
 .row { display: flex; gap: 10px; }
 .row > * { flex: 1; }
-.seg { display: flex; gap: 6px; margin: 4px 0 14px; }
-.seg button { flex: 1; padding: 10px 4px; border-radius: 12px; border: 1px solid var(--line); background: var(--cell); color: var(--ink); font: inherit; font-size: 15px; cursor: pointer; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 14px; }
+.seg button { flex: 1 1 0; min-width: min-content; padding: 10px 4px; border-radius: 12px; border: 1px solid var(--line); background: var(--cell); color: var(--ink); font: inherit; font-size: 15px; cursor: pointer; }
+/* Five languages do not fit in one row on a 360 px phone: a grid of up to three per row. */
+.seg.lang { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); }
 .seg button.on { background: var(--indigo); color: #fbf6ea; border-color: var(--indigo); font-weight: 800; }
 .kv { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .toggle { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
