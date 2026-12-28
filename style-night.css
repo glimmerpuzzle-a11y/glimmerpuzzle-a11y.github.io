@@ -199,3 +199,6 @@ body.cblind .cell.num.done::after { content: "\2713"; position: absolute; top: 0
 .offer-row .btn:not(.primary) { flex: 1; }
 .tools .btn.nudge { animation: pulse 1.1s ease-in-out 3; }
 @media (prefers-reduced-motion: reduce) { .tools .btn.nudge { animation: none; box-shadow: 0 0 0 3px var(--gold); } }
+/* Web only: the Google Play text link under the home menu */
+.get-app { margin: 4px 0 0; }
+.get-app a { display: inline-block; padding: 10px 14px; font-size: 15px; }

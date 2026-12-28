@@ -3,6 +3,7 @@
 const G = window.Glimmer;
 const Badges = window.GlimmerBadges;
 const Hints = window.GlimmerHints;
+const Social = window.GlimmerSocial;
 const $main = document.getElementById('view');
 const $title = document.getElementById('title');
 const $back = document.getElementById('backBtn');
@@ -62,6 +63,9 @@ function dailyDate(num) {
 // Requests are lazy: app.js calls Ads.warm(kind) only when an ad could really be shown soon
 // (the next hint costs an ad, a past daily is one tap away, the coming break has an interstitial).
 const Ads = Object.assign({ available: false, rewarded: async () => true, interstitial: async () => {}, warm: () => {}, isReady: () => false, setMuted: () => {} }, window.GlimmerAds || {});
+// Every ad goes through here, so the rating request can keep its distance from ads.
+let lastAdAt = 0;
+async function showAd(kind) { lastAdAt = Date.now(); try { return await Ads[kind](); } finally { lastAdAt = Date.now(); } }
 const warmAd = (kind) => { if (Ads.available) try { Ads.warm(kind); } catch { /* ignore */ } };
 const syncAdMute = () => { if (Ads.available) try { Ads.setMuted(!store.settings.sound); } catch { /* ignore */ } };
 // Small "this plays an ad" mark (a play button in a screen) for every button that starts a video.
@@ -253,6 +257,8 @@ function homeScreen() {
   row.append(btn(`${t('badges')}${unseen ? ` <span class="tag">${t('newTag')}</span>` : ''}<div class="muted">${t('badgesCount', { k: earned, total: Badges.LIST.length })}</div>`, () => go(badgesScreen, () => t('badges'))));
   $view.append(row);
   $view.append(btn(t('settings'), () => go(settingsScreen, () => t('settings'))));
+  // Web only: a text link to the Android app.
+  if (!inApp()) $view.append(el(`<p class="center get-app"><a class="link" href="${Social.PLAY_URL}" target="_blank" rel="noopener">${t('getOnPlay')}</a></p>`));
   // First launch: offer the rules once per session, only if the player is still on home.
   if (!store.tutorialDone && !rulesOffered) {
     rulesOffered = true;
@@ -321,7 +327,7 @@ function archiveScreen() {
     if (!res) locked++;
     const play = Ads.available && !res ? `<span class="adplay">${AD_ICON}${t('play')}</span>` : t('play');
     $view.append(btn(`<span class="kv"><span class="arch"><span>Glimmer #${num}</span><span class="muted small">${t('date', { d: dailyDate(num) })}</span></span><b>${res ? fmt(res.time) : play}</b></span>`, async () => {
-      if (!res && Ads.available && !(await Ads.rewarded())) { toast(t('noVideo')); return; }
+      if (!res && Ads.available && !(await showAd('rewarded'))) { toast(t('noVideo')); return; }
       playScreenWhenReady(() => G.daily(num), { mode: 'archive', num }, () => t('dailyNum', { num }));
     }));
   }
@@ -774,7 +780,7 @@ function playScreen(p, meta) {
     if (watching) return;
     watching = true;
     let ok = false;
-    try { ok = await Ads.rewarded(); } finally { watching = false; }
+    try { ok = await showAd('rewarded'); } finally { watching = false; }
     if (!ok) { toast(t('noVideo')); return; }
     store.hintBank = (store.hintBank || 0) + Hints.AD_REWARD; save();
     toast(t('adReward', { k: Hints.AD_REWARD }));
@@ -829,7 +835,7 @@ function playScreen(p, meta) {
     board.classList.add('solved');
     cells.forEach((c, i) => { if (clues[i] < 0 && marks[i] !== 1) { c.innerHTML = ''; c.dataset.v = ''; } });
     winSound(); buzz([15, 40, 15]);
-    if (!tut) store.solved++;
+    if (!tut) { store.solved++; if (Native) Social.noteSolve(store, todayKey()); }
     let result = null;
     if (meta.mode === 'daily') {
       result = { num: meta.num, time: seconds, hints, n, date: todayKey() };
@@ -867,20 +873,21 @@ function playScreen(p, meta) {
       if (meta.mode === 'daily') root.append(btn(t('shareResult'), () => share(result), 'primary'));
       if (meta.mode === 'practice') root.append(btn(t('nextPuzzle'), async () => {
         store.practiceSolves = (store.practiceSolves || 0) + 1; save();
-        if (Ads.available && store.practiceSolves % 3 === 0) await Ads.interstitial();
+        if (Ads.available && store.practiceSolves % 3 === 0) await showAd('interstitial');
         startPractice(true);
       }, 'primary'));
       if (tut) root.append(btn(t('playToday'), () => fromHome(startDaily), 'primary'));
       if (meta.mode === 'journey' && meta.level < JOURNEY_LEN) root.append(btn(t('level', { k: meta.level + 1 }), async () => {
-        if (Ads.available && meta.level % 4 === 0) await Ads.interstitial();
+        if (Ads.available && meta.level % 4 === 0) await showAd('interstitial');
         startJourney(meta.level + 1, true);
       }, 'primary'));
       if (meta.mode === 'lone' && meta.level < G.LONE_LEN) root.append(btn(t('loneLevel', { k: meta.level + 1 }), async () => {
-        if (Ads.available && meta.level % 4 === 0) await Ads.interstitial();
+        if (Ads.available && meta.level % 4 === 0) await showAd('interstitial');
         startLone(meta.level + 1, true);
       }, 'primary'));
       root.append(btn(t('home'), home));
       card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      maybeAskReview(meta, () => board.isConnected && !root.hidden);
     }, 120 * lit.length + 400);
   }
 
@@ -893,13 +900,33 @@ function playScreen(p, meta) {
   }
 }
 
-// ---------------- share ----------------
-function share(r) {
-  const glyphs = '🏮'.repeat(Math.min(r.n, 8));
-  const text = `Glimmer #${r.num} ${r.n}×${r.n}\n${glyphs}\n⏱ ${fmt(r.time)} · ${r.hints ? `💡 ${r.hints}` : `✨ ${t('shareNoHints')}`} · 🔥 ${currentStreak()}\n${location.origin}${location.pathname}`;
-  if (navigator.share) navigator.share({ text }).catch(() => {});
-  else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast(t('copied'))).catch(() => toast(text, 4000));
+// ---------------- share + rating ----------------
+// The Android wrapper sets window.GlimmerNative (share sheet, Play review); androidBridge is injected
+// by Capacitor itself, so the app never shares its own https://localhost/ address.
+const Native = window.GlimmerNative || null;
+const inApp = () => !!(Native || window.androidBridge);
+let sharing = false;
+async function share(r) {
+  const link = Social.shareLink({ native: inApp(), origin: location.origin, pathname: location.pathname });
+  const text = Social.shareText({ r, time: fmt(r.time), streak: currentStreak(), noHints: t('shareNoHints'), link });
+  if (Native) {
+    sharing = true;
+    try { await Native.share(text, t('shareResult')); return; } catch { /* no share sheet: copy instead */ } finally { sharing = false; }
+  } else if (navigator.share) { navigator.share({ text }).catch(() => {}); return; }
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast(t('copied'))).catch(() => toast(text, 4000));
   else toast(text, 4000);
+}
+// Quietly asks Google for its rating card once the result is on screen (rules: social.js).
+// The player may already be moving on: then nothing happens and the attempt is not used up.
+function maybeAskReview(meta, onScreen) {
+  const adNext = breakHasAd(meta);
+  const due = () => Social.reviewDue({ store, now: Date.now(), native: !!Native, tutorial: meta.mode === 'tutorial', lastAdAt, adNext });
+  if (!due()) return;
+  setTimeout(() => {
+    if (!onScreen() || document.hidden || sharing || !due()) return;
+    Social.noteAsked(store, Date.now()); save();
+    Native.requestReview().catch(() => {});
+  }, 1500);
 }
 
 // ---------------- boot ----------------

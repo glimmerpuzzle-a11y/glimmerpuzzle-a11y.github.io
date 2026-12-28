@@ -215,6 +215,7 @@
       home: 'Home',
       shareNoHints: 'no hints',
       copied: 'Copied to clipboard',
+      getOnPlay: 'Get it on Google Play',
       date: ({ d }) => `${EN_DAYS[d.getDay()]}, ${EN_MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`,
     },
     hu: {
@@ -397,6 +398,7 @@
       home: 'Főmenü',
       shareNoHints: 'tipp nélkül',
       copied: 'Vágólapra másolva',
+      getOnPlay: 'Töltsd le a Google Playről',
       date: ({ d }) => `${d.getFullYear()}. ${HU_MONTHS[d.getMonth()]} ${d.getDate()}., ${HU_DAYS[d.getDay()]}`,
     },
     es: {
@@ -579,6 +581,7 @@
       home: 'Inicio',
       shareNoHints: 'sin pistas',
       copied: 'Copiado al portapapeles',
+      getOnPlay: 'Disponible en Google Play',
       date: ({ d }) => `${ES_DAYS[d.getDay()]}, ${d.getDate()} de ${ES_MONTHS[d.getMonth()]} de ${d.getFullYear()}`,
     },
     'pt-BR': {
@@ -761,6 +764,7 @@
       home: 'Início',
       shareNoHints: 'sem dicas',
       copied: 'Copiado para a área de transferência',
+      getOnPlay: 'Disponível no Google Play',
       date: ({ d }) => `${PT_DAYS[d.getDay()]}, ${d.getDate()} de ${PT_MONTHS[d.getMonth()]} de ${d.getFullYear()}`,
     },
     de: {
@@ -943,6 +947,7 @@
       home: 'Start',
       shareNoHints: 'ohne Tipps',
       copied: 'In die Zwischenablage kopiert',
+      getOnPlay: 'Jetzt bei Google Play',
       date: ({ d }) => `${DE_DAYS[d.getDay()]}, ${d.getDate()}. ${DE_MONTHS[d.getMonth()]} ${d.getFullYear()}`,
     },
   };
